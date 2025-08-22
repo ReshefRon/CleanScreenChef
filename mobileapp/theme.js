@@ -1,22 +1,37 @@
-// theme.js — Warm, modern “food app” theme
+// theme.js — Pink/Coral warm theme inspired by the reference
 const theme = {
   colors: {
-    // Creamy hero gradient (top -> bottom) + vivid coral accent
-    bgTop: "#FFF0E2",   // soft peach-cream
-    bgBottom: "#FFE0C7",// deeper warm cream
-    primary: "#FF6A3D", // coral
-    primaryDark: "#E2572E",
-    accent: "#6BBB6B",  // sage/green accent
-    text: "#2B2B2B",
-    subtext: "#6B7280",
-    border: "#E9DED6",
+    // Background gradient
+    bgTop:    "#FFF1F1",
+    bgBottom: "#FFE4D9",
+
+    // Brand
+    primary:      "#FF6A78",  // rosy-coral
+    primaryDark:  "#E55764",
+    accent:       "#FFA79B",  // soft peach
+    surface:      "#FFFFFF",  // cards/sheets
+    text:         "#2B2B2B",
+    subtext:      "#7A808A",
+    border:       "#F2D7D2",
+    shadow:       "rgba(0,0,0,0.12)",
   },
   spacing: { xs: 6, sm: 10, md: 16, lg: 24, xl: 32, xxl: 40 },
-  radius: { md: 14, lg: 20, pill: 999 },
+  radius:  { sm: 12, md: 16, lg: 24, xl: 28, pill: 999 },
+
   type: {
-    // Slightly larger “hero” heading
     heading: { fontSize: 26, fontWeight: "800", lineHeight: 34 },
-    button: { fontSize: 16, fontWeight: "700", lineHeight: 20 },
+    button:  { fontSize: 16, fontWeight: "700", lineHeight: 20 },
+    body:    { fontSize: 16, fontWeight: "500", lineHeight: 22 },
   },
+
+  shadow: {
+    soft: {
+      shadowColor: "#000",
+      shadowOpacity: 0.10,
+      shadowRadius: 12,
+      shadowOffset: { width: 0, height: 6 },
+      elevation: 4,
+    }
+  }
 };
 export default theme;

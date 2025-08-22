@@ -15,53 +15,54 @@ import theme from "../theme";
 import { timeGreeting } from "../utils/greeting";
 import PrimaryButton from "../components/PrimaryButton";
 
-const { height } = Dimensions.get("window");
+const { height, width } = Dimensions.get("window");
 
-export default function HomeScreen() {
-  const userName = "Ron"; // temp until auth
+export default function HomeScreen({ navigation }) {
+  const userName = "Ron"; // נשאר כפי שהגדרת
 
   return (
     <SafeAreaView style={{ flex: 1 }}>
       <StatusBar barStyle="dark-content" />
+      {/* רקע דומיננטי ועדין בסגנון הקיט */}
       <LinearGradient
         colors={[theme.colors.bgTop, theme.colors.bgBottom]}
-        start={{ x: 0.5, y: 0 }}
-        end={{ x: 0.5, y: 1 }}
+        start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }}
         style={styles.container}
       >
-        {/* Upper half: logo + greeting */}
+        {/* חצי עליון: לוגו + Greeting ממורכז ביניהם */}
         <View style={styles.upperHalf}>
           <Image
             source={require("../assets/logo.png")}
             style={styles.logo}
             resizeMode="contain"
           />
-          <View style={styles.greetingZone}>
+          <View style={styles.greetingWrap}>
             <Text style={styles.greeting} numberOfLines={3}>
               {timeGreeting(userName)}
             </Text>
           </View>
         </View>
 
-        {/* Lower half: buttons */}
+        {/* חצי תחתון: “Sheet” לבן מעוגל עם שלושת הכפתורים */}
         <View style={styles.lowerHalf}>
-          <PrimaryButton
-            label="Scan Recipe"
-            onPress={() => Alert.alert("Coming soon", "Scan Recipe")}
-          />
-          <PrimaryButton
-            label="Upload Recipe from URL"
-            onPress={() => Alert.alert("Coming soon", "Upload from URL")}
-          />
-          <PrimaryButton
-            label="Open Existing Recipe"
-            onPress={() =>
-              Alert.alert("Not implemented yet", "Will navigate to Recipes")
-            }
-          />
+          <View style={styles.sheet}>
+            <PrimaryButton
+              label="Scan Recipe"
+              onPress={() => Alert.alert("Coming soon", "Scan Recipe")}
+            />
+            <PrimaryButton
+              label="Upload Recipe from URL"
+              onPress={() => Alert.alert("Coming soon", "Upload from URL")}
+            />
+            <PrimaryButton
+              label="Open Existing Recipe"
+              onPress={() => navigation.navigate("Recipes")}
+             />
+          </View>
         </View>
 
-        <View style={{ height: theme.spacing.lg }} />
+        {/* פס תחתון דק לגוון (דקורטיבי, כמו ה-navbar המעוגל בסגנון) */}
+        <View style={styles.bottomAccent} />
       </LinearGradient>
     </SafeAreaView>
   );
@@ -70,37 +71,56 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   container: { flex: 1 },
 
+  /* ===== Upper (logo + centered greeting) ===== */
   upperHalf: {
     flex: 1,
-    paddingHorizontal: theme.spacing.lg,
-    // push logo+greeting down slightly
     paddingTop: theme.spacing.xl,
+    paddingHorizontal: theme.spacing.lg,
   },
-
   logo: {
     alignSelf: "center",
-    // increase size compared to before
-    width: Math.min(height * 0.42, 320),
-    height: Math.min(height * 0.22, 180),
+    width: Math.min(height * 0.44, 340),
+    height: Math.min(height * 0.24, 190),
     marginBottom: theme.spacing.lg,
   },
-
-  greetingZone: {
+  greetingWrap: {
     flex: 1,
-    justifyContent: "center",
+    justifyContent: "center",       // ממורכז בין הלוגו לכפתורים
   },
   greeting: {
     textAlign: "center",
     color: theme.colors.text,
-    fontSize: theme.type.heading.fontSize + 2,
+    fontSize: theme.type.heading.fontSize,
     fontWeight: theme.type.heading.fontWeight,
-    lineHeight: theme.type.heading.lineHeight + 2,
+    lineHeight: theme.type.heading.lineHeight,
   },
 
+  /* ===== Lower (sheet with buttons) ===== */
   lowerHalf: {
     flex: 1,
     justifyContent: "center",
     paddingHorizontal: theme.spacing.lg,
+  },
+  sheet: {
+    backgroundColor: theme.colors.surface,
+    borderRadius: theme.radius.xl,
+    padding: theme.spacing.lg,
     gap: theme.spacing.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
+    ...theme.shadow.soft,
+  },
+
+  /* decorative curved bar hint (optional) */
+  bottomAccent: {
+    position: "absolute",
+    bottom: -height * 0.06,
+    left: -width * 0.1,
+    right: -width * 0.1,
+    height: height * 0.18,
+    borderTopLeftRadius: width,
+    borderTopRightRadius: width,
+    backgroundColor: theme.colors.accent,
+    opacity: 0.12,
   },
 });

@@ -1,7 +1,7 @@
 # React Native
 
 # Node modules
-/node_modules/
+/mobileapp/node_modules/
 /bower_components/
 
 # Logs
