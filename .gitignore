@@ -58,46 +58,46 @@ Thumbs.db
 .env.*.local
 
 # =========================
-# Python (scoped to /flux_server)
+# Python (scoped to /backend)
 # =========================
-/flux_server/.venv/
-/flux_server/venv/
-/flux_server/env/
-/flux_server/**/__pycache__/
-/flux_server/**/*.py[cod]
-/flux_server/*$py.class
+/backend/.venv/
+/backend/venv/
+/backend/env/
+/backend/**/__pycache__/
+/backend/**/*.py[cod]
+/backend/*$py.class
 
 # Python caches & tooling
-/flux_server/.pytest_cache/
-/flux_server/.mypy_cache/
-/flux_server/.ruff_cache/
-/flux_server/.tox/
-/flux_server/.pyre/
-/flux_server/.ipynb_checkpoints/
+/backend/.pytest_cache/
+/backend/.mypy_cache/
+/backend/.ruff_cache/
+/backend/.tox/
+/backend/.pyre/
+/backend/.ipynb_checkpoints/
 
 # Coverage & reports
-/flux_server/.coverage
-/flux_server/.coverage.*
-/flux_server/coverage.xml
-/flux_server/htmlcov/
+/backend/.coverage
+/backend/.coverage.*
+/backend/coverage.xml
+/backend/htmlcov/
 
 # Packaging/build artifacts
-/flux_server/*.egg-info/
-/flux_server/.eggs/
-/flux_server/pip-wheel-metadata/
-/flux_server/pip-log.txt
-/flux_server/pip-delete-this-directory.txt
-/flux_server/.python-version
+/backend/*.egg-info/
+/backend/.eggs/
+/backend/pip-wheel-metadata/
+/backend/pip-log.txt
+/backend/pip-delete-this-directory.txt
+/backend/.python-version
 
-# Env files (flux_server)
+# Env files (backend)
 # (כי .env למעלה תופס רק בשורש הריפו)
-#/flux_server/.env
-/flux_server/.env
-/flux_server/.env.*.local
+#/backend/.env
+/backend/.env
+/backend/.env.*.local
 
 # Generated outputs (images, static, etc.)
-/flux_server/outputs/
-/flux_server/static/
+/backend/outputs/
+/backend/static/
 
 # =========================
 # Misc

@@ -1,5 +1,5 @@
-// screens/RecipesScreen.js
-import React, { useMemo, useState } from "react";
+// mobileapp/screens/RecipesScreen.js
+import React, { useEffect, useMemo, useState } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import {
   View,
@@ -10,87 +10,175 @@ import {
   FlatList,
   Dimensions,
   ScrollView,
+  ActivityIndicator,
+  Platform,
 } from "react-native";
 import theme from "../theme";
-import { loadRecipesList } from "../data";
 import RecipeTile from "../components/RecipeTile";
+import Constants from "expo-constants";
 
-const { width: W, height: H } = Dimensions.get("window");
+const CANDIDATE_BASES = (() => {
+  const envRaw = process.env.EXPO_PUBLIC_API_BASE?.trim();
+  const envFixed =
+    envRaw && Platform.OS === "android" && /(localhost|127\.0\.0\.1)/i.test(envRaw)
+      ? envRaw.replace(/(localhost|127\.0\.0\.1)/i, "10.0.2.2")
+      : envRaw;
 
-// פריסת 2 עמודות
-const SIDE_PAD = 14;
-const COL_GAP = 10;
-const ITEM_W = (W - SIDE_PAD * 2 - COL_GAP) / 2;
+  const hostUri =
+    Constants.expoConfig?.hostUri ??
+    Constants.manifest?.debuggerHost ??
+    "";
+  const hostIp = hostUri.split(":")[0];
+  const lan = /^\d+\.\d+\.\d+\.\d+$/.test(hostIp) ? `http://${hostIp}:8000` : null;
+
+  const auto =
+    Platform.OS === "android" ? "http://10.0.2.2:8000" : "http://127.0.0.1:8000";
+
+  return [envFixed, lan, auto, "http://localhost:8000"].filter(Boolean);
+})();
+
+async function fetchWithTimeout(url, opts = {}, ms = 5000) {
+  const controller = new AbortController();
+  const id = setTimeout(() => controller.abort(), ms);
+  try {
+    const res = await fetch(url, { ...opts, signal: controller.signal });
+    clearTimeout(id);
+    return res;
+  } catch (e) {
+    clearTimeout(id);
+    throw e;
+  }
+}
+
+const { width: W } = Dimensions.get("window");
+const GAP = 12;
+const COLS = 2;
+const ITEM_W = Math.floor((W - GAP * (COLS + 1)) / COLS);
+
+const env = process.env.EXPO_PUBLIC_API_BASE?.trim();
+const fixedEnv =
+  env && Platform.OS === "android" && /(localhost|127\.0\.0\.1)/i.test(env)
+    ? env.replace(/(localhost|127\.0\.0\.1)/i, "10.0.2.2")
+    : env;
+
+const hostUri = Constants.expoConfig?.hostUri ?? Constants.manifest?.debuggerHost ?? "";
+const hostIp  = hostUri.split(":")[0];
+const lan     = /^\d+\.\d+\.\d+\.\d+$/.test(hostIp) ? `http://${hostIp}:8000` : null;
+
+const BASE =
+  fixedEnv ||
+  lan ||
+  (Platform.OS === "android" ? "http://10.0.2.2:8000" : "http://127.0.0.1:8000");
+
+
+const slugify = (s) =>
+  String(s || "")
+    .toLowerCase()
+    .normalize("NFKD")                // הסרת ניקוד
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .replace(/--+/g, "-");
+
+function resolveCoverUrl(r, base) {
+  const p = String(r.image_url || "");
+
+  if (/^https?:\/\//i.test(p)) return p;           // URL מלא
+  if (p.startsWith("/static/")) return `${base}${p}`; // יחסי סטטי
+
+  // תמיכת עבר: assets/recipes/<slug>/cover.<ext>
+  const m = p.match(/^assets\/recipes\/([^/]+)\/cover\.(png|jpe?g|webp)$/i);
+  if (m) {
+    const folder = m[1].toLowerCase();
+    const ext = m[2].toLowerCase();
+    return `${base}/static/recipes/${folder}/cover.${ext}`;
+  }
+
+  // נפוץ אצלך: לשער לפי slug משם/slug אם אין התאמה
+  const folder =
+    (r.slug && slugify(r.slug)) ||
+    slugify(r.title) ||
+    String(r.id);
+  return `${base}/static/recipes/${folder}/cover.png`;
+}
+
+async function loadRecipesListFromApi() {
+  let lastErr;
+  for (const base of CANDIDATE_BASES) {
+    try {
+      console.log("Trying API:", base);
+      const res = await fetchWithTimeout(`${base}/api/recipes`, {}, 5000);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const rows = await res.json();
+
+      const mapped = rows.map((r) => ({
+        ...r,
+        imageResolved: { uri: resolveCoverUrl(r, base) },
+      }));
+
+      console.log("Loaded recipes:", mapped.length, "from", base);
+      return mapped;
+    } catch (e) {
+      lastErr = e;
+      console.log("Failed API:", base, String(e));
+    }
+  }
+  throw lastErr || new Error("Failed to fetch recipes");
+}
+
 
 export default function RecipesScreen({ navigation }) {
-  const [tab, setTab] = useState("all"); // 'all' | 'fav'
-  const [qTitle, setQTitle] = useState("");
-  const [qUser, setQUser] = useState("");
-  const [pickedLabels, setPickedLabels] = useState(new Set());
-  const [favs, setFavs] = useState(new Set()); // ids
-  const [refreshing, setRefreshing] = useState(false);
+  const [list, setList] = useState([]);
+  const [loading, setLoading] = useState(true);
   const [reloadKey, setReloadKey] = useState(0);
 
-  // טעינה מדורגת
-  const [page, setPage] = useState(1);
-  const pageSize = 2;
-  const initialNumToRender = Math.max(8, Math.ceil((H * 0.55) / 220) * 2);
+  const [query, setQuery] = useState("");
+  const [pickedLabels, setPickedLabels] = useState(new Set());
+  const [activeTab, setActiveTab] = useState("recipes"); // "recipes" | "favorites"
+  const [favs, setFavs] = useState(new Set());
 
-  // טען רשימה (כולל imageResolved)
-  const LIST = useMemo(() => loadRecipesList(), [reloadKey]);
+  useEffect(() => {
+    let mounted = true;
+    (async () => {
+      try {
+        setLoading(true);
+        const data = await loadRecipesListFromApi();
+        if (mounted) setList(data);
+        console.log("Loaded recipes:", data.length, "from", CANDIDATE_BASES[0]);
+      } catch (e) {
+        console.warn(e);
+        if (mounted) setList([]);
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    })();
+    return () => {
+      mounted = false;
+    };
+  }, [reloadKey]);
 
-  // כל התגיות
-  const allLabels = useMemo(() => {
+  const ALL_LABELS = useMemo(() => {
     const s = new Set();
-    LIST.forEach((r) => (r.labels || []).forEach((l) => s.add(l)));
-    return Array.from(s).sort();
-  }, [LIST]);
-
-  // normalize
-  const nl = (s) => String(s ?? "").toLowerCase().trim();
+    list.forEach((r) => (r.labels || []).forEach((l) => s.add(String(l))));
+    return Array.from(s);
+  }, [list]);
 
   const filtered = useMemo(() => {
-    const t = nl(qTitle);
-    const u = nl(qUser);
-    const selected = [...pickedLabels].map(nl);
-
-    let out = LIST.filter((r) => {
-      const itemLabels = (r.labels || []).map(nl);
-
-      const passTitle = !t || nl(r.title).includes(t);
-      const passUser = !u || nl(r.user_name).includes(u);
-
-      // AND על התגיות
-      const passLabels =
-        selected.length === 0 ||
-        selected.every((lbl) => itemLabels.includes(lbl));
-
-      return passTitle && passUser && passLabels;
+    const q = query.trim().toLowerCase();
+    const needLabels = pickedLabels.size > 0 ? Array.from(pickedLabels) : null;
+    return list.filter((item) => {
+      if (activeTab === "favorites" && !favs.has(item.id)) return false;
+      if (q) {
+        const hay = `${item.title || ""} ${(item.labels || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      if (needLabels) {
+        const labels = new Set((item.labels || []).map(String));
+        for (const l of needLabels) if (!labels.has(l)) return false;
+      }
+      return true;
     });
-
-    if (tab === "fav") out = out.filter((r) => favs.has(r.id));
-    out.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
-    return out;
-  }, [LIST, qTitle, qUser, pickedLabels, tab, favs]);
-
-  const filtersEmpty =
-    tab === "all" &&
-    qTitle.trim() === "" &&
-    qUser.trim() === "" &&
-    pickedLabels.size === 0;
-
-  const visible = useMemo(() => {
-    if (filtersEmpty) return filtered;
-    return filtered.slice(0, page * pageSize);
-  }, [filtered, filtersEmpty, page, pageSize]);
-
-  const toggleLabel = (lbl) => {
-    const key = nl(lbl);
-    const next = new Set(pickedLabels);
-    next.has(key) ? next.delete(key) : next.add(key);
-    setPickedLabels(next);
-    setPage(1);
-  };
+  }, [list, query, pickedLabels, activeTab, favs]);
 
   const toggleFav = (id) => {
     const next = new Set(favs);
@@ -98,193 +186,114 @@ export default function RecipesScreen({ navigation }) {
     setFavs(next);
   };
 
-  const renderItem = ({ item }) => (
-  <View style={{ width: ITEM_W, marginBottom: 12 }}>
-    <RecipeTile
-      item={item}
-      isFav={favs.has(item.id)}
-      onToggleFav={() => toggleFav(item.id)}
-      onOpen={() => {
-        // כאן תעשה ניווט לפרטי מתכון למשל:
-        // navigation.navigate('RecipeDetails', { id: item.id });
-      }}
-    />
-  </View>
-);
-
-
-  const onRefresh = async () => {
-    setRefreshing(true);
-    setTab("all");
-    setQTitle("");
-    setQUser("");
-    setPickedLabels(new Set());
-    setPage(1);
-    setReloadKey((k) => k + 1);
-    setRefreshing(false);
+  const toggleLabel = (l) => {
+    const next = new Set(pickedLabels);
+    next.has(l) ? next.delete(l) : next.add(l);
+    setPickedLabels(next);
   };
+
+  const clearFilters = () => {
+    setPickedLabels(new Set());
+    setQuery("");
+  };
+
+  const renderItem = ({ item }) => (
+    <View style={{ width: ITEM_W, marginBottom: GAP }}>
+      <RecipeTile
+        item={item}
+        isFav={favs.has(item.id)}
+        onToggleFav={() => toggleFav(item.id)}
+        onOpen={() => navigation?.navigate?.("RecipeDetails", { recipeId: item.id })}
+      />
+    </View>
+  );
 
   return (
     <View style={styles.screen}>
-      <FlatList
-        data={visible}
-        keyExtractor={(it) => String(it.id)}
-        renderItem={renderItem}
-        numColumns={2}
-        columnWrapperStyle={{
-          gap: COL_GAP,
-          justifyContent: "flex-start",
-          paddingHorizontal: SIDE_PAD,
-        }}
-        contentContainerStyle={{ paddingBottom: 18 }}
-        initialNumToRender={initialNumToRender}
-        onEndReachedThreshold={0.4}
-        onEndReached={() => {
-          if (page * pageSize < filtered.length) setPage((p) => p + 1);
-        }}
-        refreshing={refreshing}
-        onRefresh={onRefresh}
-        ListEmptyComponent={
+      <View style={[styles.header, styles.headerNudge]}>
+        <TouchableOpacity style={styles.backBtn} onPress={() => navigation?.goBack?.()}>
+          <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
+        </TouchableOpacity>
+        <Text style={styles.headerTitle}>Recipes</Text>
+        <TouchableOpacity style={styles.refreshBtn} onPress={() => setReloadKey((x) => x + 1)}>
+          <Ionicons name="refresh" size={20} color={theme.colors.text} />
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.tabsBar}>
+        <TouchableOpacity onPress={() => setActiveTab("recipes")} style={styles.tabItem}>
+          <Text style={[styles.tabText, activeTab === "recipes" && styles.tabTextActive]}>Recipe</Text>
+          {activeTab === "recipes" && <View style={styles.tabIndicator} />}
+        </TouchableOpacity>
+        <TouchableOpacity onPress={() => setActiveTab("favorites")} style={styles.tabItem}>
+          <Text style={[styles.tabText, activeTab === "favorites" && styles.tabTextActive]}>Favorites</Text>
+          {activeTab === "favorites" && <View style={styles.tabIndicator} />}
+        </TouchableOpacity>
+      </View>
+
+      <View style={styles.searchBox}>
+        <Ionicons name="search" size={16} color={theme.colors.subtext} />
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          placeholder="Search recipes or tags…"
+          placeholderTextColor={theme.colors.subtext}
+          style={styles.searchInput}
+        />
+        {!!(query || pickedLabels.size) && (
+          <TouchableOpacity onPress={clearFilters} style={styles.clearBtn}>
+            <Ionicons name="close" size={14} color={theme.colors.subtext} />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {ALL_LABELS.length > 0 && (
+  <ScrollView
+    horizontal
+    showsHorizontalScrollIndicator={false}
+    contentContainerStyle={styles.labelsBar}
+  >
+    {ALL_LABELS.map((l) => {
+      const active = pickedLabels.has(l);
+      return (
+        <TouchableOpacity
+          key={l}
+          onPress={() => toggleLabel(l)}
+          style={[styles.labelChip, active && styles.labelChipActive]}
+        >
           <Text
-            style={{
-              textAlign: "center",
-              color: theme.colors.subtext,
-              marginTop: 40,
-            }}
+            style={[styles.labelChipText, active && styles.labelChipTextActive]}
           >
-            No recipes found.
+            {l}
           </Text>
-        }
-        ListHeaderComponent={
-          <>
-            {/* Header */}
-              <View style={styles.header}>
-          <TouchableOpacity
-            onPress={() => navigation.goBack()}
-            style={[styles.backBtn, styles.headerNudge]}
-            accessibilityLabel="Go back"
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          >
-            <Ionicons name="arrow-back" size={22} color={theme.colors.primary} />
-          </TouchableOpacity>
-
-          <View style={styles.headerNudge}>
-            <Text style={styles.headerTitle}>Recipes List</Text>
-          </View>
-
-          <TouchableOpacity
-            onPress={onRefresh}
-            style={[styles.refreshBtn, styles.headerNudge]}
-            accessibilityLabel="Refresh recipes"
-            hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-          >
-            <Ionicons name="refresh" size={20} color={theme.colors.primary} />
-          </TouchableOpacity>
-        </View>
+        </TouchableOpacity>
+      );
+    })}
+  </ScrollView>
+)}
 
 
 
-            {/* Top Tabs (flat with underline) */}
-            <View style={styles.tabsBar}>
-              <TouchableOpacity
-                onPress={() => {
-                  setTab("all");
-                  setPage(1);
-                }}
-                style={styles.tabItem}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    tab === "all" && styles.tabTextActive,
-                  ]}
-                >
-                  Recipe
-                </Text>
-                {tab === "all" && <View style={styles.tabIndicator} />}
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                onPress={() => {
-                  setTab("fav");
-                  setPage(1);
-                }}
-                style={styles.tabItem}
-              >
-                <Text
-                  style={[
-                    styles.tabText,
-                    tab === "fav" && styles.tabTextActive,
-                  ]}
-                >
-                  Favorites
-                </Text>
-                {tab === "fav" && <View style={styles.tabIndicator} />}
-              </TouchableOpacity>
-            </View>
-
-            {/* Filters */}
-            <View style={styles.filters}>
-              <TextInput
-                value={qTitle}
-                onChangeText={(v) => {
-                  setQTitle(v);
-                  setPage(1);
-                }}
-                placeholder="Search by recipe name"
-                style={styles.input}
-                placeholderTextColor={theme.colors.subtext}
-              />
-              <TextInput
-                value={qUser}
-                onChangeText={(v) => {
-                  setQUser(v);
-                  setPage(1);
-                }}
-                placeholder="Search by user"
-                style={styles.input}
-                placeholderTextColor={theme.colors.subtext}
-              />
-            </View>
-
-            {/* Label chips */}
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.labelsBar}
-            >
-              {allLabels.map((lbl) => {
-                const active = pickedLabels.has(lbl);
-                return (
-                  <TouchableOpacity
-                    key={lbl}
-                    onPress={() => toggleLabel(lbl)}
-                    style={[
-                      styles.labelChip,
-                      active && styles.labelChipActive,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.labelChipText,
-                        active && styles.labelChipTextActive,
-                      ]}
-                    >
-                      {lbl}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </ScrollView>
-          </>
-        }
-      />
+      {loading ? (
+        <ActivityIndicator style={{ marginTop: 24 }} />
+      ) : (
+        <FlatList
+          data={filtered}
+          keyExtractor={(item) => String(item.id)}
+          renderItem={renderItem}
+          numColumns={2}
+          columnWrapperStyle={{ paddingHorizontal: GAP, gap: GAP }}
+          contentContainerStyle={{ paddingTop: 8, paddingBottom: 24 }}
+          ListEmptyComponent={<Text style={{ textAlign: "center", color: theme.colors.subtext, marginTop: 24 }}>No recipes found.</Text>}
+        />
+      )}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: theme.colors.bgTop },
+
   header: {
     paddingTop: 12,
     paddingHorizontal: 16,
@@ -294,22 +303,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
   },
-  headerNudge: {
-  transform: [{ translateY: 16 }], // אפשר לשנות ל-2..6 לפי הטעם
-},
-backBtn: {
-  width: 60,
-  justifyContent: "center",
-  alignItems: "flex-start",
-},
-refreshBtn: {
-  width: 60,
-  justifyContent: "center",
-  alignItems: "flex-end",
-},
+  headerNudge: { transform: [{ translateY: 4 }] },
+  backBtn: { width: 60, paddingVertical: 12, justifyContent: "center" },
+  refreshBtn: { width: 60, alignItems: "flex-end", paddingVertical: 12, justifyContent: "center" },
   headerTitle: { fontSize: 20, fontWeight: "800", color: theme.colors.text },
 
-  // ===== Tabs (flat underline) =====
   tabsBar: {
     flexDirection: "row",
     paddingHorizontal: 16,
@@ -320,63 +318,52 @@ refreshBtn: {
     paddingBottom: 4,
     marginBottom: 8,
   },
-  tabItem: {
-    flex: 1,
-    alignItems: "center",
-    paddingTop: 8,
-  },
-  tabText: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: theme.colors.subtext,
-  },
-  tabTextActive: {
-    color: theme.colors.text,
-  },
-  tabIndicator: {
+  tabItem: { flex: 1, alignItems: "center", paddingTop: 8 },
+  tabText: { fontSize: 16, fontWeight: "700", color: theme.colors.subtext },
+  tabTextActive: { color: theme.colors.text },
+  tabIndicator: { marginTop: 6, height: 3, width: "50%", backgroundColor: theme.colors.primary, borderRadius: 2 },
+
+  searchBox: {
+    marginHorizontal: 12,
     marginTop: 6,
-    height: 3,
-    width: "50%",
-    backgroundColor: theme.colors.primary,
-    borderRadius: 2,
-  },
-
-  // ===== Filters =====
-  filters: { paddingHorizontal: 16, gap: 8, paddingBottom: 6 },
-  input: {
-    backgroundColor: theme.colors.surface,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    color: theme.colors.text,
-  },
-
-  // ===== Labels =====
-  labelsBar: {
-    paddingHorizontal: 14,
-    paddingBottom: 6,
-    gap: 8,
-    minHeight: 40,
-  },
-  labelChip: {
-    paddingVertical: 6,
+    marginBottom: 6,
     paddingHorizontal: 10,
-    borderRadius: 999,
-    backgroundColor: theme.colors.surface,
+    borderRadius: 12,
     borderWidth: 1,
     borderColor: theme.colors.border,
-    marginRight: 8,
+    backgroundColor: theme.colors.bgBottom,
+    height: 40,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
   },
-  labelChipActive: {
-    backgroundColor: theme.colors.accent,
-    borderColor: theme.colors.accent,
-  },
-  labelChipText: {
-    color: theme.colors.text,
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  labelChipTextActive: { color: "#fff" },
+  searchInput: { flex: 1, color: theme.colors.text, paddingVertical: 6 },
+  clearBtn: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.bgTop },
+
+  labelsBar: {
+  paddingHorizontal: 14,
+  paddingBottom: 6,
+  gap: 8,
+  minHeight: 40,
+},
+labelChip: {
+  paddingVertical: 6,
+  paddingHorizontal: 10,
+  borderRadius: 999,
+  backgroundColor: theme.colors.surface,
+  borderWidth: 1,
+  borderColor: theme.colors.border,
+  marginRight: 8,
+},
+labelChipActive: {
+  backgroundColor: theme.colors.accent,
+  borderColor: theme.colors.accent,
+},
+labelChipText: {
+  color: theme.colors.text,
+  fontSize: 12,
+  fontWeight: "600",
+},
+labelChipTextActive: { color: "#fff" },
+
 });

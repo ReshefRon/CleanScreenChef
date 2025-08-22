@@ -4,93 +4,109 @@ import { View, Text, Image, StyleSheet, TouchableOpacity, ScrollView } from "rea
 import { Ionicons } from "@expo/vector-icons";
 import theme from "../theme";
 
-export default function RecipeTile({ item, isFav, onToggleFav, onOpen = () => {} }) {
-  const src = item.imageResolved ?? null;
+/**
+ * Props:
+ * - item: { id, title, labels[], imageResolved? }
+ * - isFav: boolean
+ * - onToggleFav: () => void
+ * - onOpen?: () => void
+ */
+export default function RecipeTile({ item, isFav, onToggleFav, onOpen }) {
+  // תמונה
+  const src =
+    item.imageResolved
+      ? item.imageResolved
+      : (typeof item.image_url === "string" && /^https?:\/\//i.test(item.image_url))
+        ? { uri: item.image_url }
+        : null;
+
   const labels = Array.isArray(item.labels) ? item.labels : [];
 
   return (
     <View style={styles.card}>
-      <TouchableOpacity onPress={onOpen} activeOpacity={0.8} style={styles.imageWrap}>
-  {src ? (
-    <Image source={src} style={styles.image} resizeMode="cover" />
-  ) : (
-    <View style={styles.imageFallback}>
-      <Text style={{ color: "#888" }}>No image</Text>
-    </View>
-  )}
+      {/* אזור לחיץ לפתיחה - רק התמונה (כדי לא להפריע לגלילת התגיות) */}
+      <TouchableOpacity activeOpacity={0.85} onPress={onOpen} style={styles.imageWrap}>
+        {src ? (
+          <Image source={src} style={styles.image} resizeMode="cover" />
+        ) : (
+          <View style={[styles.image, styles.imagePlaceholder]}>
+            <Ionicons name="image" size={24} color={theme.colors.subtext} />
+          </View>
+        )}
+        <TouchableOpacity onPress={onToggleFav} style={styles.heartBtn} hitSlop={8}>
+          <Ionicons name={isFav ? "heart" : "heart-outline"} size={18} color="#fff" />
+        </TouchableOpacity>
+      </TouchableOpacity>
 
-  <TouchableOpacity onPress={onToggleFav} style={styles.heartBtn} hitSlop={10}>
-    <Ionicons
-      name={isFav ? "heart" : "heart-outline"}
-      size={20}
-      color={isFav ? theme.colors.primary : "#fff"}
-    />
-  </TouchableOpacity>
-</TouchableOpacity>
+      <Text numberOfLines={1} style={styles.title}>{item.title}</Text>
 
-      <Text style={styles.title} numberOfLines={1}>{item.title}</Text>
-
+      {/* תגיות – גלילה אופקית כדי שלא יחתך כשיש הרבה */}
       {labels.length > 0 && (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.labelsRow}
         >
-          {labels.map((lbl) => (
-            <View key={lbl} style={styles.labelChip}>
-              <Text style={styles.labelText}>{lbl}</Text>
+          {labels.map((l, idx) => (
+            <View key={`${item.id}-l-${idx}`} style={styles.labelChip}>
+              <Text style={styles.labelText}>{l}</Text>
             </View>
           ))}
         </ScrollView>
       )}
 
-      <Text style={styles.author} numberOfLines={1}>by {item.user_name}</Text>
+      {item.user_name ? (
+        <Text style={styles.author}>by {item.user_name}</Text>
+      ) : null}
     </View>
   );
 }
 
+const R = 16;
+
 const styles = StyleSheet.create({
   card: {
-    width: "100%",
-    backgroundColor: theme.colors.surface,
-    borderRadius: 16,
+    backgroundColor: theme.colors.bgBottom,
+    borderRadius: R,
     overflow: "hidden",
     borderWidth: 1,
     borderColor: theme.colors.border,
-    ...theme.shadow.soft,
   },
-  imageWrap: { position: "relative", width: "100%", aspectRatio: 1 },
-  image: { width: "100%", height: "100%" },
-  imageFallback: {
-    width: "100%",
-    height: "100%",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: "#eee",
-  },
+  imageWrap: { position: "relative" },
+  image: { width: "100%", aspectRatio: 1, backgroundColor: "#eee" },
+  imagePlaceholder: { alignItems: "center", justifyContent: "center" },
   heartBtn: {
     position: "absolute",
-    top: 8, right: 8,
+    top: 8,
+    right: 8,
     backgroundColor: "rgba(0,0,0,0.35)",
-    width: 30, height: 30, borderRadius: 15,
-    alignItems: "center", justifyContent: "center",
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
   },
-  title: { marginTop: 6, marginHorizontal: 10, fontSize: 14, fontWeight: "700", color: theme.colors.text },
-
-  // ישמש כ-contentContainerStyle של ה-ScrollView כדי לסדר את השורה
-  labelsRow: {
-    flexDirection: "row",
-    gap: 6,                   // אם לא נתמך אצלך, הסר והסתמך על marginRight בצ'יפ
+  title: {
+    marginTop: 6,
     marginHorizontal: 10,
-    marginTop: 4,
-    // חשוב לא להשתמש ב-wrap כדי לשמור על גלילה אופקית נקייה
-    // flexWrap: "nowrap",
+    fontSize: 14,
+    fontWeight: "700",
+    color: theme.colors.text,
+  },
+  labelsRow: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    gap: 6,
   },
   labelChip: {
-    paddingHorizontal: 8, paddingVertical: 4, borderRadius: 999,
-    backgroundColor: theme.colors.bgBottom, borderWidth: 1, borderColor: theme.colors.border,
-    marginRight: 6,          // גיבוי אם gap לא נתמך
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 999,
+    backgroundColor: theme.colors.bgTop,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    marginRight: 6,
   },
   labelText: { fontSize: 11, color: theme.colors.text },
-  author: { marginHorizontal: 10, marginVertical: 6, fontSize: 11, color: theme.colors.subtext },
+  author: { marginHorizontal: 10, marginBottom: 8, fontSize: 11, color: theme.colors.subtext },
 });

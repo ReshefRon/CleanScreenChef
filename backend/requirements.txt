@@ -1,0 +1,30 @@
+# --- API ---
+fastapi>=0.110
+uvicorn[standard]>=0.27
+requests>=2.31
+
+# --- DB / Models ---
+sqlmodel>=0.0.14
+sqlalchemy>=2.0
+pydantic>=2.5
+
+# --- NLP (action splitting) ---
+spacy>=3.7
+https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.7.1/en_core_web_sm-3.7.1-py3-none-any.whl
+# את המודל מתקינים אחרי ההתקנה:
+# python -m spacy download en_core_web_sm
+
+# --- Image generation (Flux via diffusers) ---
+torch>=2.2
+diffusers>=0.30
+transformers>=4.40
+accelerate>=0.30
+safetensors>=0.4
+sentencepiece>=0.1.99
+
+# --- Imaging utils ---
+pillow>=10.2
+
+# --- Optional helpers ---
+python-dotenv>=1.0
+rembg>=2.0.50
