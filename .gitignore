@@ -1,24 +1,24 @@
-# React Native
-
-# Node modules
+# =========================
+# React Native / Node
+# =========================
 /mobileapp/node_modules/
-/bower_components/
+node_modules/
+bower_components/
 
 # Logs
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 lerna-debug.log*
+*.log
 
-# Metro / React Native
+# Metro / Expo
 .expo
 .expo-shared
-.expo/*
-/.expo-shared/*
 /.expo/*
 /.expo-shared/*
 
-# Bundler cache
+# Bundler cache / outputs
 /ios/build/
 /ios/Pods/
 /ios/DerivedData/
@@ -26,57 +26,82 @@ lerna-debug.log*
 /android/app/build/
 /android/build/
 
-# IDEs and editors
-.vscode/
-/.idea/
-/*.iml
-
-# OS files
-.DS_Store
-Thumbs.db
-
-# Env files
-.env
-.env.*.local
-
 # Jest / testing
 /coverage/
 /jest-cache/
 /jest-coverage/
 
-# Build outputs
+# Generic build/temp
 /dist/
 /build/
 /tmp/
 /temp/
 /*.tmp
 
-# Fastlane
-fastlane/report.xml
-fastlane/Preview.html
-fastlane/screenshots
-fastlane/test_output
+# =========================
+# IDEs / Editors
+# =========================
+.vscode/
+/.idea/
+/*.iml
+/.vs/
 
-# Xcode specific
-*.pbxuser
-!default.pbxuser
-*.mode1v3
-!default.mode1v3
-*.mode2v3
-!default.mode2v3
-*.perspectivev3
-!default.perspectivev3
-xcuserdata
-*.xccheckout
-*.xcscmblueprint
+# =========================
+# OS files
+# =========================
+.DS_Store
+Thumbs.db
 
-# Android specific
-local.properties
-*.keystore
-*.jks
+# =========================
+# Env files (root)
+/.env
+.env.*.local
 
+# =========================
+# Python (scoped to /flux_server)
+# =========================
+/flux_server/.venv/
+/flux_server/venv/
+/flux_server/env/
+/flux_server/**/__pycache__/
+/flux_server/**/*.py[cod]
+/flux_server/*$py.class
+
+# Python caches & tooling
+/flux_server/.pytest_cache/
+/flux_server/.mypy_cache/
+/flux_server/.ruff_cache/
+/flux_server/.tox/
+/flux_server/.pyre/
+/flux_server/.ipynb_checkpoints/
+
+# Coverage & reports
+/flux_server/.coverage
+/flux_server/.coverage.*
+/flux_server/coverage.xml
+/flux_server/htmlcov/
+
+# Packaging/build artifacts
+/flux_server/*.egg-info/
+/flux_server/.eggs/
+/flux_server/pip-wheel-metadata/
+/flux_server/pip-log.txt
+/flux_server/pip-delete-this-directory.txt
+/flux_server/.python-version
+
+# Env files (flux_server)
+# (כי .env למעלה תופס רק בשורש הריפו)
+#/flux_server/.env
+/flux_server/.env
+/flux_server/.env.*.local
+
+# Generated outputs (images, static, etc.)
+/flux_server/outputs/
+/flux_server/static/
+
+# =========================
 # Misc
-*.log
+# =========================
 *.swp
 *.swo
 *.orig
