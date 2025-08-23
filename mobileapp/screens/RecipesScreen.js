@@ -164,21 +164,26 @@ export default function RecipesScreen({ navigation }) {
   }, [list]);
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const needLabels = pickedLabels.size > 0 ? Array.from(pickedLabels) : null;
-    return list.filter((item) => {
-      if (activeTab === "favorites" && !favs.has(item.id)) return false;
-      if (q) {
-        const hay = `${item.title || ""} ${(item.labels || []).join(" ")}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      if (needLabels) {
-        const labels = new Set((item.labels || []).map(String));
-        for (const l of needLabels) if (!labels.has(l)) return false;
-      }
-      return true;
-    });
-  }, [list, query, pickedLabels, activeTab, favs]);
+  const q = query.trim().toLowerCase();
+  const needLabels = pickedLabels.size > 0 ? Array.from(pickedLabels) : null;
+
+  return list.filter((item) => {
+    if (activeTab === "favorites" && !favs.has(item.id)) return false;
+
+    if (q) {
+      const author = String(item.user_name ?? item.author ?? "");
+      const hay = `${item.title || ""} ${author} ${(item.labels || []).join(" ")}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+
+    if (needLabels) {
+      const labels = new Set((item.labels || []).map(String));
+      for (const l of needLabels) if (!labels.has(l)) return false;
+    }
+    return true;
+  });
+}, [list, query, pickedLabels, activeTab, favs]);
+
 
   const toggleFav = (id) => {
     const next = new Set(favs);
@@ -214,7 +219,7 @@ export default function RecipesScreen({ navigation }) {
         <TouchableOpacity style={styles.backBtn} onPress={() => navigation?.goBack?.()}>
           <Ionicons name="chevron-back" size={22} color={theme.colors.text} />
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>Recipes</Text>
+        <Text style={styles.headerTitle}>Recipes List</Text>
         <TouchableOpacity style={styles.refreshBtn} onPress={() => setReloadKey((x) => x + 1)}>
           <Ionicons name="refresh" size={20} color={theme.colors.text} />
         </TouchableOpacity>
@@ -236,7 +241,7 @@ export default function RecipesScreen({ navigation }) {
         <TextInput
           value={query}
           onChangeText={setQuery}
-          placeholder="Search recipes or tags…"
+          placeholder="Search by name, author, or tags…"
           placeholderTextColor={theme.colors.subtext}
           style={styles.searchInput}
         />
@@ -248,29 +253,32 @@ export default function RecipesScreen({ navigation }) {
       </View>
 
       {ALL_LABELS.length > 0 && (
-  <ScrollView
-    horizontal
-    showsHorizontalScrollIndicator={false}
-    contentContainerStyle={styles.labelsBar}
-  >
-    {ALL_LABELS.map((l) => {
-      const active = pickedLabels.has(l);
-      return (
-        <TouchableOpacity
-          key={l}
-          onPress={() => toggleLabel(l)}
-          style={[styles.labelChip, active && styles.labelChipActive]}
-        >
-          <Text
-            style={[styles.labelChipText, active && styles.labelChipTextActive]}
+  <View style={styles.labelsWrap}>
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      contentContainerStyle={styles.labelsRow}
+    >
+      {ALL_LABELS.map((l) => {
+        const active = pickedLabels.has(l);
+        return (
+          <TouchableOpacity
+            key={l}
+            onPress={() => toggleLabel(l)}
+            style={[styles.labelChip, active && styles.labelChipActive]}
           >
-            {l}
-          </Text>
-        </TouchableOpacity>
-      );
-    })}
-  </ScrollView>
+            <Text
+              style={[styles.labelChipText, active && styles.labelChipTextActive]}
+            >
+              {l}
+            </Text>
+          </TouchableOpacity>
+        );
+      })}
+    </ScrollView>
+  </View>
 )}
+
 
 
 
@@ -340,11 +348,15 @@ const styles = StyleSheet.create({
   searchInput: { flex: 1, color: theme.colors.text, paddingVertical: 6 },
   clearBtn: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.bgTop },
 
-  labelsBar: {
+  labelsWrap: {
   paddingHorizontal: 14,
+  // זה המרווח שמפריד באופן קשיח בין הלייבלים לגריד
+  marginBottom: 14,
+},
+labelsRow: {
+  alignItems: "center",   // גובה עקבי בשני הטאבים
+  minHeight: 40,          // מונע “נמתח למטה” ב-Favorites
   paddingBottom: 6,
-  gap: 8,
-  minHeight: 40,
 },
 labelChip: {
   paddingVertical: 6,
@@ -365,5 +377,6 @@ labelChipText: {
   fontWeight: "600",
 },
 labelChipTextActive: { color: "#fff" },
+
 
 });
