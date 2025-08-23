@@ -71,60 +71,77 @@ const BASE =
   (Platform.OS === "android" ? "http://10.0.2.2:8000" : "http://127.0.0.1:8000");
 
 
-const slugify = (s) =>
-  String(s || "")
+// lowercase + underscores בלבד
+const slugifyUnderscore = (s) =>
+  (s || "")
     .toLowerCase()
-    .normalize("NFKD")                // הסרת ניקוד
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .replace(/--+/g, "-");
+    .trim()
+    .replace(/[^a-z0-9]+/g, "_")  // כל מה שלא a-z/0-9 נהיה "_"
+    .replace(/^_+|_+$/g, "");     // מסיר "_" מיותרים בתחילה/סוף
 
 function resolveCoverUrl(r, base) {
-  const p = String(r.image_url || "");
+  let p = String(r?.image_url || "").trim();
 
-  if (/^https?:\/\//i.test(p)) return p;           // URL מלא
-  if (p.startsWith("/static/")) return `${base}${p}`; // יחסי סטטי
-
-  // תמיכת עבר: assets/recipes/<slug>/cover.<ext>
-  const m = p.match(/^assets\/recipes\/([^/]+)\/cover\.(png|jpe?g|webp)$/i);
-  if (m) {
-    const folder = m[1].toLowerCase();
-    const ext = m[2].toLowerCase();
-    return `${base}/static/recipes/${folder}/cover.${ext}`;
+  // 1) אם אין בכלל image_url -> בונים מנתוני המתכון
+  if (!p) {
+    const folder =
+      (r?.slug && slugifyUnderscore(r.slug)) ||
+      slugifyUnderscore(r?.title) ||
+      String(r?.id ?? "missing");
+    p = `/static/recipes/${folder}/cover.png`;
   }
 
-  // נפוץ אצלך: לשער לפי slug משם/slug אם אין התאמה
-  const folder =
-    (r.slug && slugify(r.slug)) ||
-    slugify(r.title) ||
-    String(r.id);
-  return `${base}/static/recipes/${folder}/cover.png`;
+  // 2) תמיכת עבר: assets/... -> /static/...
+  if (p.startsWith("assets/")) p = "/" + p;
+  if (p.startsWith("/assets/")) p = p.replace(/^\/assets\//, "/static/");
+
+  // 3) אם מתחיל ב-/recipes/... הוסף prefix ל-static
+  if (p.startsWith("recipes/")) p = "/" + p;
+  if (p.startsWith("/recipes/")) p = p.replace(/^\/recipes\//, "/static/recipes/");
+
+  // 4) אם זה URL מלא – החזר כמו שהוא
+  if (/^https?:\/\//i.test(p)) return p;
+
+  // 5) ודא שמתחיל ב־'/' תמיד
+  if (!p.startsWith("/")) p = "/" + p;
+
+  // 6) נרמול שם התיקייה אחרי 'recipes/' ל-lowercase_with_underscores
+  //    דוגמה: /static/recipes/Red Curry/cover.webp -> /static/recipes/red_curry/cover.webp
+  const parts = p.split("/").filter(Boolean);
+  const idxRecipes = parts.indexOf("recipes");
+  if (idxRecipes !== -1 && idxRecipes + 1 < parts.length) {
+    parts[idxRecipes + 1] = slugifyUnderscore(parts[idxRecipes + 1]);
+  }
+  p = "/" + parts.join("/");
+
+  // 7) קידוד בטוח ל-URI (אם נשארו תווים מיוחדים)
+  return `${base}${encodeURI(p)}`;
 }
 
-async function loadRecipesListFromApi() {
+
+async function loadRecipesListFromStatic() {
   let lastErr;
   for (const base of CANDIDATE_BASES) {
     try {
-      console.log("Trying API:", base);
-      const res = await fetchWithTimeout(`${base}/api/recipes`, {}, 5000);
+      console.log("Trying STATIC:", base);
+      const res = await fetchWithTimeout(`${base}/static/data/recipes_db.json`, {}, 5000);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const rows = await res.json();
-
       const mapped = rows.map((r) => ({
         ...r,
+        // נטען את תמונת ה-cover מתוך השדה image_url דרך resolveCoverUrl
         imageResolved: { uri: resolveCoverUrl(r, base) },
       }));
-
       console.log("Loaded recipes:", mapped.length, "from", base);
       return mapped;
     } catch (e) {
       lastErr = e;
-      console.log("Failed API:", base, String(e));
+      console.log("Failed STATIC:", base, String(e));
     }
   }
-  throw lastErr || new Error("Failed to fetch recipes");
+  throw lastErr || new Error("Failed to fetch /static/data/recipes_db.json");
 }
+
 
 
 export default function RecipesScreen({ navigation }) {
@@ -142,7 +159,7 @@ export default function RecipesScreen({ navigation }) {
     (async () => {
       try {
         setLoading(true);
-        const data = await loadRecipesListFromApi();
+        const data = await loadRecipesListFromStatic();
         if (mounted) setList(data);
         console.log("Loaded recipes:", data.length, "from", CANDIDATE_BASES[0]);
       } catch (e) {
