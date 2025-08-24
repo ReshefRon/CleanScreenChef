@@ -1,31 +1,36 @@
 // screens/StepScreen.js
+// Step viewer: 30/70 layout, manual audio (tap text to play), prefetch neighbors,
+// subtle floating nav arrows, elevated bottom counter, and floating back button.
+// English-only comments.
+
 import React from "react";
 import {
   View,
   Text,
   StyleSheet,
   Pressable,
-  ActivityIndicator,
   Image as RNImage,
   Dimensions,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import RandomLoader from "../components/RandomLoader";
 
+import {
+  configureAudioOnce,
+  playOnce,
+  stopAndUnloadCurrent,
+  warmNeighbors as warmAudioNeighbors,
+  stopAllAudio,
+} from "../lib/audio";
+
 let useKeepAwake = () => {};
-try {
-  ({ useKeepAwake } = require("expo-keep-awake"));
-} catch {}
+try { ({ useKeepAwake } = require("expo-keep-awake")); } catch {}
 
 let useSafeAreaInsets = () => ({ top: 0, bottom: 0, left: 0, right: 0 });
-try {
-  ({ useSafeAreaInsets } = require("react-native-safe-area-context"));
-} catch {}
+try { ({ useSafeAreaInsets } = require("react-native-safe-area-context")); } catch {}
 
 let ExpoImage;
-try {
-  ExpoImage = require("expo-image").Image;
-} catch {}
+try { ExpoImage = require("expo-image").Image; } catch {}
 const Image = ExpoImage ?? RNImage;
 
 import {
@@ -57,19 +62,22 @@ export default function StepScreen({ route, navigation }) {
   const [idx, setIdx] = React.useState(index);
   const [loading, setLoading] = React.useState(true);
 
-  // Optional stack-header back; you can remove this if you prefer only the floating back button.
+  // Configure audio mode once (respect silent mode; do not auto-play)
+  React.useEffect(() => { configureAudioOnce(); }, []);
+
+  // Optional stack header back; feel free to remove if you prefer only the floating back button.
   React.useLayoutEffect(() => {
     navigation.setOptions({
       title: title || "Recipe",
       headerLeft: () => (
-        <Pressable onPress={() => navigation.gobBack()} hitSlop={8}>
+        <Pressable onPress={async () => { await stopAndUnloadCurrent(100); navigation.goBack(); }} hitSlop={8}>
           <Text style={{ fontSize: 16 }}>‹ Recipes</Text>
         </Pressable>
       ),
     });
   }, [navigation, title]);
 
-  // Load recipe JSON and build UI-ready slides; warm first two images
+  // Load recipe JSON and build slides; warm first two images
   React.useEffect(() => {
     let mounted = true;
     (async () => {
@@ -86,9 +94,7 @@ export default function StepScreen({ route, navigation }) {
         setLoading(false);
       }
     })();
-    return () => {
-      mounted = false;
-    };
+    return () => { mounted = false; };
   }, [recipeUrl]);
 
   // Clamp index when slides change
@@ -97,31 +103,37 @@ export default function StepScreen({ route, navigation }) {
     setIdx((prev) => Math.max(0, Math.min(prev, slides.length - 1)));
   }, [slides]);
 
-  // Prefetch neighbors on index change (N±1)
+  // Prefetch neighbors (images + audio) when index changes
   React.useEffect(() => {
-    prefetchNeighbors(slides, idx);
+    prefetchNeighbors(slides, idx); // images
+    if (slides?.length) {
+      const prev = slides[idx - 1]?.audioUri;
+      const next = slides[idx + 1]?.audioUri;
+      warmAudioNeighbors([prev, next]); // audio
+    }
   }, [idx, slides]);
 
-  const go = (delta) =>
+  // Move between steps: stop audio first, then switch index
+  const go = async (delta) => {
+    await stopAndUnloadCurrent(100);
     setIdx((i) => {
       const n = slides?.length || 1;
       return Math.max(0, Math.min(i + delta, n - 1));
     });
+  };
 
   if (loading) {
     return (
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-    <RandomLoader size={96} />
-    </View>
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+        <RandomLoader size={96} />
+      </View>
     );
-    }
+  }
 
   if (!slides || !slides.length) {
     return (
       <View style={[styles.page, { alignItems: "center", justifyContent: "center", padding: 24 }]}>
-        <Text style={{ textAlign: "center", color: "#666" }}>
-          Recipe data is unavailable.
-        </Text>
+        <Text style={{ textAlign: "center", color: "#666" }}>Recipe data is unavailable.</Text>
       </View>
     );
   }
@@ -131,16 +143,10 @@ export default function StepScreen({ route, navigation }) {
   const isLast = idx === slides.length - 1;
 
   return (
-    <View
-      style={[
-        styles.page,
-        // Push content slightly below the status bar
-        { paddingTop: insets.top + 8 },
-      ]}
-    >
-      {/* Floating back button (more transparent, top-left) */}
+    <View style={[styles.page, { paddingTop: insets.top + 8 }]}>
+      {/* Floating back button (top-left, more transparent) */}
       <Pressable
-        onPress={() => navigation?.goBack?.()}
+        onPress={async () => { await stopAndUnloadCurrent(100); navigation?.goBack?.(); }}
         accessibilityLabel="Back to recipes"
         hitSlop={10}
         style={({ pressed }) => [
@@ -151,7 +157,7 @@ export default function StepScreen({ route, navigation }) {
         <Ionicons name="chevron-back" size={20} color="rgba(0,0,0,0.7)" />
       </Pressable>
 
-      {/* Subtle floating arrows (hidden on first/last) */}
+      {/* Floating nav arrows (hidden on first/last) */}
       {!isFirst && (
         <Pressable
           onPress={() => go(-1)}
@@ -181,20 +187,26 @@ export default function StepScreen({ route, navigation }) {
         </Pressable>
       )}
 
-      {/* Top band (30%): ingredients grid; always reserve exactly H_TOP */}
+      {/* Top band (30%): ingredients grid; reserve exactly H_TOP */}
       <TopIngredients tiles={step.tiles} height={H_TOP} />
 
-      {/* Bottom band (70%): action text + step image + counter in one unit */}
+      {/* Bottom band (70%): action text (tap to play) + step image + counter */}
       <View style={[styles.bottomArea, { height: H_BOTTOM }]}>
         <View style={styles.textWrap}>
-          <Text
-            style={styles.actionText}
-            numberOfLines={3}
-            adjustsFontSizeToFit
-            minimumFontScale={0.85}
+          <Pressable
+            onPress={() => step?.audioUri && playOnce(step.audioUri)}
+            onLongPress={() => stopAndUnloadCurrent(120)} // optional emergency stop
+            hitSlop={8}
           >
-            {step.text /* display as-is, including any time wording */}
-          </Text>
+            <Text
+              style={styles.actionText}
+              numberOfLines={3}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+            >
+              {step.text /* display as-is, including any time wording */}
+            </Text>
+          </Pressable>
         </View>
 
         <View style={styles.imageWrap}>
@@ -207,7 +219,7 @@ export default function StepScreen({ route, navigation }) {
           />
         </View>
 
-        {/* Step counter inside the bottom band, slightly above device nav buttons */}
+        {/* Step counter inside the bottom band, raised above Android system buttons */}
         <View pointerEvents="none" style={[styles.bottomCounter, { bottom: 16 + insets.bottom }]}>
           <Text style={styles.bottomCounterText}>{idx + 1}/{slides.length}</Text>
         </View>
@@ -299,7 +311,7 @@ const styles = StyleSheet.create({
     color: "#222",
   },
 
-  // Bottom band: exactly 70% of screen height; inside it we place text + image + counter
+  // Bottom band: text + image + counter
   bottomArea: {
     width: "100%",
     justifyContent: "flex-start",
