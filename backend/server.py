@@ -1,6 +1,7 @@
 # backend/server.py
 from pathlib import Path
-import os, json
+import os
+import json
 from typing import Any
 
 from fastapi import FastAPI, HTTPException
@@ -9,16 +10,17 @@ from fastapi.staticfiles import StaticFiles
 
 # ---------- Paths ----------
 BASE_DIR   = Path(__file__).resolve().parent
-DATA_DIR   = BASE_DIR / "data"
+DATA_DIR   = BASE_DIR / "data"                 # internal data (full recipe files by id)
 REC_DIR    = DATA_DIR / "recipes"
-STATIC_DIR = BASE_DIR / "static"
+STATIC_DIR = BASE_DIR / "static"               # publicly served files under /static
 
-INDEX_JSON = DATA_DIR / "recipes_db.json"
+# IMPORTANT: recipes_db.json now lives under backend/static/data/
+INDEX_JSON = STATIC_DIR / "data" / "recipes_db.json"
 
 # ---------- App ----------
 app = FastAPI(title="CleanScreenChef API")
 
-# CORS (פיתוח: מאשר הכל; בפרודקשן עדכן לכתובת(ות) שלך)
+# CORS (dev-friendly defaults; for production set ALLOWED_ORIGINS env to your domains)
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*").split(",")
 app.add_middleware(
     CORSMiddleware,
@@ -28,7 +30,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# הגשת קבצים סטטיים (תמונות/אודיו)
+# Serve static files (images/audio/json) from /static/*
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 # ---------- Helpers ----------
@@ -50,23 +52,24 @@ def health():
 @app.get("/api/recipes")
 def list_recipes():
     """
-    קורא את backend/data/recipes_index.json ומחזיר רשימת כרטיסים למסך הראשי.
-    image_url צריך להיות נתיב יחסי כמו: /static/recipes/<id>/cover.png
+    Reads backend/static/data/recipes_db.json and returns the list used for the Recipes screen.
+    Each record should include `image_url` (e.g., "/static/recipes/<slug_or_folder>/cover.png")
+    and optionally `recipe_url` (e.g., "/static/data/recipes/<slug>.json").
     """
     return _load_json(INDEX_JSON)
 
 @app.get("/api/recipes/{rid}")
 def get_recipe(rid: int):
     """
-    מחזיר את קובץ המתכון המלא: backend/data/recipes/<id>.json
-    בפורמט: { id, title, labels, image_url, ingredients[], directions[] }
+    Returns the full recipe JSON from backend/data/recipes/<id>.json
+    Format: { id, title, labels, image_url, ingredients[], directions[] }
     """
     path = REC_DIR / f"{rid}.json"
     return _load_json(path)
 
 # ---------- Dev server entry ----------
 if __name__ == "__main__":
-    # הרצה ישירה:  python backend/server.py
+    # Run directly:  python backend/server.py
     import uvicorn
     host = os.getenv("HOST", "0.0.0.0")
     port = int(os.getenv("PORT", "8000"))

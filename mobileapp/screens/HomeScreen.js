@@ -18,18 +18,20 @@ import PrimaryButton from "../components/PrimaryButton";
 const { height, width } = Dimensions.get("window");
 
 export default function HomeScreen({ navigation }) {
-  const userName = "Ron"; // נשאר כפי שהגדרת
+  // Keep the hardcoded user name as you originally set
+  const userName = "Ron";
 
   return (
     <SafeAreaView style={{ flex: 1 }}>
       <StatusBar barStyle="dark-content" />
-      {/* רקע דומיננטי ועדין בסגנון הקיט */}
+      {/* Background gradient to match the kit's visual language */}
       <LinearGradient
         colors={[theme.colors.bgTop, theme.colors.bgBottom]}
-        start={{ x: 0.5, y: 0 }} end={{ x: 0.5, y: 1 }}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
         style={styles.container}
       >
-        {/* חצי עליון: לוגו + Greeting ממורכז ביניהם */}
+        {/* Upper half: logo + centered greeting between logo and buttons */}
         <View style={styles.upperHalf}>
           <Image
             source={require("../assets/logo.png")}
@@ -43,7 +45,7 @@ export default function HomeScreen({ navigation }) {
           </View>
         </View>
 
-        {/* חצי תחתון: “Sheet” לבן מעוגל עם שלושת הכפתורים */}
+        {/* Lower half: rounded white “sheet” with three primary actions */}
         <View style={styles.lowerHalf}>
           <View style={styles.sheet}>
             <PrimaryButton
@@ -57,11 +59,11 @@ export default function HomeScreen({ navigation }) {
             <PrimaryButton
               label="Open Existing Recipe"
               onPress={() => navigation.navigate("Recipes")}
-             />
+            />
           </View>
         </View>
 
-        {/* פס תחתון דק לגוון (דקורטיבי, כמו ה-navbar המעוגל בסגנון) */}
+        {/* Decorative bottom accent bar (subtle, curved) */}
         <View style={styles.bottomAccent} />
       </LinearGradient>
     </SafeAreaView>
@@ -85,7 +87,7 @@ const styles = StyleSheet.create({
   },
   greetingWrap: {
     flex: 1,
-    justifyContent: "center",       // ממורכז בין הלוגו לכפתורים
+    justifyContent: "center", // Vertically center greeting between logo and buttons
   },
   greeting: {
     textAlign: "center",
@@ -111,7 +113,7 @@ const styles = StyleSheet.create({
     ...theme.shadow.soft,
   },
 
-  /* decorative curved bar hint (optional) */
+  /* Decorative curved bottom bar (optional) */
   bottomAccent: {
     position: "absolute",
     bottom: -height * 0.06,

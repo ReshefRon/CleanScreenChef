@@ -1,18 +1,32 @@
 // App.js
-import React from "react";
+import React, { useEffect } from "react";
 import { NavigationContainer } from "@react-navigation/native";
 import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import HomeScreen from "./screens/HomeScreen";
-import RecipesScreen from "./screens/RecipesScreen"; // נייצר/ייבא את זה
+import RecipesScreen from "./screens/RecipesScreen";
+import StepScreen from "./screens/StepScreen";
+
+// Preload random loader GIFs once on app start
+import { Asset } from "expo-asset";
+import { LOADER_SOURCES } from "./components/RandomLoader";
 
 const Stack = createNativeStackNavigator();
 
 export default function App() {
+  // Warm up loader GIFs so the first show is instant
+  useEffect(() => {
+    Asset.loadAsync(LOADER_SOURCES).catch(() => {
+      // ignore preload errors; runtime will still try to load on demand
+    });
+  }, []);
+
   return (
     <NavigationContainer>
+      {/* Keep headers hidden; StepScreen has its own floating back button */}
       <Stack.Navigator screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Home" component={HomeScreen} />
         <Stack.Screen name="Recipes" component={RecipesScreen} />
+        <Stack.Screen name="Step" component={StepScreen} />
       </Stack.Navigator>
     </NavigationContainer>
   );

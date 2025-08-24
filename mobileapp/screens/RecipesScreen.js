@@ -16,9 +16,11 @@ import {
 import theme from "../theme";
 import RecipeTile from "../components/RecipeTile";
 import Constants from "expo-constants";
+import RandomLoader from "../components/RandomLoader";
 
+// ---- Base candidates (single source of truth) ----
 const CANDIDATE_BASES = (() => {
-  const envRaw = process.env.EXPO_PUBLIC_API_BASE?.trim();
+  const envRaw = (process.env.EXPO_PUBLIC_API_BASE || "").trim();
   const envFixed =
     envRaw && Platform.OS === "android" && /(localhost|127\.0\.0\.1)/i.test(envRaw)
       ? envRaw.replace(/(localhost|127\.0\.0\.1)/i, "10.0.2.2")
@@ -28,7 +30,7 @@ const CANDIDATE_BASES = (() => {
     Constants.expoConfig?.hostUri ??
     Constants.manifest?.debuggerHost ??
     "";
-  const hostIp = hostUri.split(":")[0];
+  const hostIp = (hostUri.split?.(":")[0]) || "";
   const lan = /^\d+\.\d+\.\d+\.\d+$/.test(hostIp) ? `http://${hostIp}:8000` : null;
 
   const auto =
@@ -37,6 +39,7 @@ const CANDIDATE_BASES = (() => {
   return [envFixed, lan, auto, "http://localhost:8000"].filter(Boolean);
 })();
 
+// ---- Fetch with timeout helper ----
 async function fetchWithTimeout(url, opts = {}, ms = 5000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), ms);
@@ -50,39 +53,31 @@ async function fetchWithTimeout(url, opts = {}, ms = 5000) {
   }
 }
 
+// ---- Layout/grid constants ----
 const { width: W } = Dimensions.get("window");
 const GAP = 12;
 const COLS = 2;
 const ITEM_W = Math.floor((W - GAP * (COLS + 1)) / COLS);
 
-const env = process.env.EXPO_PUBLIC_API_BASE?.trim();
-const fixedEnv =
-  env && Platform.OS === "android" && /(localhost|127\.0\.0\.1)/i.test(env)
-    ? env.replace(/(localhost|127\.0\.0\.1)/i, "10.0.2.2")
-    : env;
-
-const hostUri = Constants.expoConfig?.hostUri ?? Constants.manifest?.debuggerHost ?? "";
-const hostIp  = hostUri.split(":")[0];
-const lan     = /^\d+\.\d+\.\d+\.\d+$/.test(hostIp) ? `http://${hostIp}:8000` : null;
-
-const BASE =
-  fixedEnv ||
-  lan ||
-  (Platform.OS === "android" ? "http://10.0.2.2:8000" : "http://127.0.0.1:8000");
-
-
-// lowercase + underscores בלבד
+// Lowercase + underscores only (e.g., "Red Curry" -> "red_curry")
 const slugifyUnderscore = (s) =>
   (s || "")
     .toLowerCase()
     .trim()
-    .replace(/[^a-z0-9]+/g, "_")  // כל מה שלא a-z/0-9 נהיה "_"
-    .replace(/^_+|_+$/g, "");     // מסיר "_" מיותרים בתחילה/סוף
+    .replace(/[^a-z0-9]+/g, "_")  // any non a-z0-9 becomes "_"
+    .replace(/^_+|_+$/g, "");     // trim leading/trailing "_"
 
+// Resolve a cover image URL from the recipe record.
+// Supports:
+// - Absolute URLs (returned as-is)
+// - "/static/..." paths (normalized and prefixed with base)
+// - Legacy "assets/recipes/<folder>/cover.<ext>" (mapped to /static/...)
+// - Guessing the folder from slug/title/id when image_url is missing
+// Additionally, normalizes the folder right after "recipes/" to lowercase_with_underscores.
 function resolveCoverUrl(r, base) {
   let p = String(r?.image_url || "").trim();
 
-  // 1) אם אין בכלל image_url -> בונים מנתוני המתכון
+  // 1) No image_url: build from recipe fields
   if (!p) {
     const folder =
       (r?.slug && slugifyUnderscore(r.slug)) ||
@@ -91,22 +86,22 @@ function resolveCoverUrl(r, base) {
     p = `/static/recipes/${folder}/cover.png`;
   }
 
-  // 2) תמיכת עבר: assets/... -> /static/...
+  // 2) Legacy support: assets/... -> /static/...
   if (p.startsWith("assets/")) p = "/" + p;
   if (p.startsWith("/assets/")) p = p.replace(/^\/assets\//, "/static/");
 
-  // 3) אם מתחיל ב-/recipes/... הוסף prefix ל-static
+  // 3) If path starts with /recipes/ -> map to /static/recipes/...
   if (p.startsWith("recipes/")) p = "/" + p;
   if (p.startsWith("/recipes/")) p = p.replace(/^\/recipes\//, "/static/recipes/");
 
-  // 4) אם זה URL מלא – החזר כמו שהוא
+  // 4) Absolute URL
   if (/^https?:\/\//i.test(p)) return p;
 
-  // 5) ודא שמתחיל ב־'/' תמיד
+  // 5) Ensure leading slash
   if (!p.startsWith("/")) p = "/" + p;
 
-  // 6) נרמול שם התיקייה אחרי 'recipes/' ל-lowercase_with_underscores
-  //    דוגמה: /static/recipes/Red Curry/cover.webp -> /static/recipes/red_curry/cover.webp
+  // 6) Normalize folder after 'recipes/' to lowercase_with_underscores
+  //    Example: /static/recipes/Red Curry/cover.webp -> /static/recipes/red_curry/cover.webp
   const parts = p.split("/").filter(Boolean);
   const idxRecipes = parts.indexOf("recipes");
   if (idxRecipes !== -1 && idxRecipes + 1 < parts.length) {
@@ -114,10 +109,9 @@ function resolveCoverUrl(r, base) {
   }
   p = "/" + parts.join("/");
 
-  // 7) קידוד בטוח ל-URI (אם נשארו תווים מיוחדים)
+  // 7) Safe-encode remaining special chars if any
   return `${base}${encodeURI(p)}`;
 }
-
 
 async function loadRecipesListFromStatic() {
   let lastErr;
@@ -129,7 +123,7 @@ async function loadRecipesListFromStatic() {
       const rows = await res.json();
       const mapped = rows.map((r) => ({
         ...r,
-        // נטען את תמונת ה-cover מתוך השדה image_url דרך resolveCoverUrl
+        // Use image_url from the DB; normalize via resolveCoverUrl
         imageResolved: { uri: resolveCoverUrl(r, base) },
       }));
       console.log("Loaded recipes:", mapped.length, "from", base);
@@ -141,8 +135,6 @@ async function loadRecipesListFromStatic() {
   }
   throw lastErr || new Error("Failed to fetch /static/data/recipes_db.json");
 }
-
-
 
 export default function RecipesScreen({ navigation }) {
   const [list, setList] = useState([]);
@@ -181,26 +173,25 @@ export default function RecipesScreen({ navigation }) {
   }, [list]);
 
   const filtered = useMemo(() => {
-  const q = query.trim().toLowerCase();
-  const needLabels = pickedLabels.size > 0 ? Array.from(pickedLabels) : null;
+    const q = query.trim().toLowerCase();
+    const needLabels = pickedLabels.size > 0 ? Array.from(pickedLabels) : null;
 
-  return list.filter((item) => {
-    if (activeTab === "favorites" && !favs.has(item.id)) return false;
+    return list.filter((item) => {
+      if (activeTab === "favorites" && !favs.has(item.id)) return false;
 
-    if (q) {
-      const author = String(item.user_name ?? item.author ?? "");
-      const hay = `${item.title || ""} ${author} ${(item.labels || []).join(" ")}`.toLowerCase();
-      if (!hay.includes(q)) return false;
-    }
+      if (q) {
+        const author = String(item.user_name ?? item.author ?? "");
+        const hay = `${item.title || ""} ${author} ${(item.labels || []).join(" ")}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
 
-    if (needLabels) {
-      const labels = new Set((item.labels || []).map(String));
-      for (const l of needLabels) if (!labels.has(l)) return false;
-    }
-    return true;
-  });
-}, [list, query, pickedLabels, activeTab, favs]);
-
+      if (needLabels) {
+        const labels = new Set((item.labels || []).map(String));
+        for (const l of needLabels) if (!labels.has(l)) return false;
+      }
+      return true;
+    });
+  }, [list, query, pickedLabels, activeTab, favs]);
 
   const toggleFav = (id) => {
     const next = new Set(favs);
@@ -219,13 +210,57 @@ export default function RecipesScreen({ navigation }) {
     setQuery("");
   };
 
+  // Navigate immediately, then prefetch in the background
+async function warmAndGo(item, navigation) {
+  const path = item.recipe_url || item.recipe; // e.g. "/static/data/recipes/shakshuka.json"
+
+  // 1) jump to StepScreen right away (shows your styled loader)
+  navigation?.navigate?.("Step", {
+    recipeUrl: path,
+    index: 0,
+    title: item.title,
+  });
+
+  // 2) background prefetch (do not await)
+  (async () => {
+    try {
+      // choose a base that responds
+      let chosenBase = null;
+      let json = null;
+      for (const base of CANDIDATE_BASES) {
+        try {
+          const rel = path.startsWith("/") ? path : `/${path}`;
+          const res = await fetchWithTimeout(`${base}${rel}`, {}, 6000);
+          if (!res.ok) continue;
+          json = await res.json();
+          chosenBase = base;
+          break;
+        } catch {}
+      }
+      // prefetch step 1–2 images
+      if (json && chosenBase) {
+        const steps = Array.isArray(json.directions) ? json.directions : [];
+        const toAbs = (p) =>
+          /^https?:\/\//i.test(p) ? p : `${chosenBase}${p.startsWith("/") ? "" : "/"}${p}`;
+        const u0 = steps[0]?.image ? toAbs(steps[0].image) : null;
+        const u1 = steps[1]?.image ? toAbs(steps[1].image) : null;
+        u0 && require("react-native").Image.prefetch?.(u0);
+        u1 && require("react-native").Image.prefetch?.(u1);
+      }
+    } catch {
+      // ignore — StepScreen will still fetch on mount
+    }
+  })();
+}
+
+
   const renderItem = ({ item }) => (
     <View style={{ width: ITEM_W, marginBottom: GAP }}>
       <RecipeTile
         item={item}
         isFav={favs.has(item.id)}
         onToggleFav={() => toggleFav(item.id)}
-        onOpen={() => navigation?.navigate?.("RecipeDetails", { recipeId: item.id })}
+        onOpen={() => warmAndGo(item, navigation)}
       />
     </View>
   );
@@ -270,37 +305,36 @@ export default function RecipesScreen({ navigation }) {
       </View>
 
       {ALL_LABELS.length > 0 && (
-  <View style={styles.labelsWrap}>
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentContainerStyle={styles.labelsRow}
-    >
-      {ALL_LABELS.map((l) => {
-        const active = pickedLabels.has(l);
-        return (
-          <TouchableOpacity
-            key={l}
-            onPress={() => toggleLabel(l)}
-            style={[styles.labelChip, active && styles.labelChipActive]}
+        <View style={styles.labelsWrap}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.labelsRow}
           >
-            <Text
-              style={[styles.labelChipText, active && styles.labelChipTextActive]}
-            >
-              {l}
-            </Text>
-          </TouchableOpacity>
-        );
-      })}
-    </ScrollView>
-  </View>
-)}
-
-
-
+            {ALL_LABELS.map((l) => {
+              const active = pickedLabels.has(l);
+              return (
+                <TouchableOpacity
+                  key={l}
+                  onPress={() => toggleLabel(l)}
+                  style={[styles.labelChip, active && styles.labelChipActive]}
+                >
+                  <Text
+                    style={[styles.labelChipText, active && styles.labelChipTextActive]}
+                  >
+                    {l}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+      )}
 
       {loading ? (
-        <ActivityIndicator style={{ marginTop: 24 }} />
+        <View style={{ alignItems: "center", justifyContent: "center", paddingTop: 24 }}>
+          <RandomLoader size={96} />
+        </View>
       ) : (
         <FlatList
           data={filtered}
@@ -309,7 +343,11 @@ export default function RecipesScreen({ navigation }) {
           numColumns={2}
           columnWrapperStyle={{ paddingHorizontal: GAP, gap: GAP }}
           contentContainerStyle={{ paddingTop: 8, paddingBottom: 24 }}
-          ListEmptyComponent={<Text style={{ textAlign: "center", color: theme.colors.subtext, marginTop: 24 }}>No recipes found.</Text>}
+          ListEmptyComponent={
+            <Text style={{ textAlign: "center", color: theme.colors.subtext, marginTop: 24 }}>
+              No recipes found.
+            </Text>
+          }
         />
       )}
     </View>
@@ -366,34 +404,32 @@ const styles = StyleSheet.create({
   clearBtn: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.bgTop },
 
   labelsWrap: {
-  paddingHorizontal: 14,
-  // זה המרווח שמפריד באופן קשיח בין הלייבלים לגריד
-  marginBottom: 14,
-},
-labelsRow: {
-  alignItems: "center",   // גובה עקבי בשני הטאבים
-  minHeight: 40,          // מונע “נמתח למטה” ב-Favorites
-  paddingBottom: 6,
-},
-labelChip: {
-  paddingVertical: 6,
-  paddingHorizontal: 10,
-  borderRadius: 999,
-  backgroundColor: theme.colors.surface,
-  borderWidth: 1,
-  borderColor: theme.colors.border,
-  marginRight: 8,
-},
-labelChipActive: {
-  backgroundColor: theme.colors.accent,
-  borderColor: theme.colors.accent,
-},
-labelChipText: {
-  color: theme.colors.text,
-  fontSize: 12,
-  fontWeight: "600",
-},
-labelChipTextActive: { color: "#fff" },
-
-
+    paddingHorizontal: 14,
+    // This margin separates the labels row from the grid below.
+    marginBottom: 14,
+  },
+  labelsRow: {
+    alignItems: "center",   // Consistent row height across tabs
+    minHeight: 40,          // Prevents "stretching down" in Favorites tab
+    paddingBottom: 6,
+  },
+  labelChip: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 999,
+    backgroundColor: theme.colors.surface,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+    marginRight: 8,
+  },
+  labelChipActive: {
+    backgroundColor: theme.colors.accent,
+    borderColor: theme.colors.accent,
+  },
+  labelChipText: {
+    color: theme.colors.text,
+    fontSize: 12,
+    fontWeight: "600",
+  },
+  labelChipTextActive: { color: "#fff" },
 });
