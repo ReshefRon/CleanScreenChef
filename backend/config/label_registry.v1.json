@@ -1,0 +1,11 @@
+{
+  "registry_version": "v1-min",
+  "updated_at": "2025-08-25T00:00:00.000Z",
+  "namespaces": {
+    "course": ["breakfast","lunch","dinner","dessert","snack","side"],
+    "cuisine": ["middle-eastern","mediterranean","italian","indian","american","mexican","thai","japanese","french","israeli"],
+    "protein": ["chicken","beef","lamb","fish","seafood","tofu","legumes","egg","none"],
+    "allergen": ["gluten","dairy","nuts","peanut","soy","egg","sesame","fish","shellfish"],
+    "flavor": ["spicy","sweet","salty","sour","bitter","umami","tangy","smoky","herby","mild"]
+  }
+}
