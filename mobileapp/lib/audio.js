@@ -1,22 +1,27 @@
 // lib/audio.js
-// One-shot manual audio: tap to play once; no auto-replay; clean stop on navigation.
-// Robust finish handling: on end -> stop + unload + remove from cache + reset current.
-// Also validates cache entries are still loaded.
+// Migrated from expo-av -> expo-audio
+// API surface (configureAudioOnce, playOnce, stopAndUnloadCurrent, warmNeighbors, stopAllAudio) remains identical.
 
-import { Audio } from "expo-av";
+import {
+  AudioPlayer,
+  AudioPlayerStatus,
+  setAudioModeAsync,
+  IOSInterruptionMode,
+  AndroidInterruptionMode,
+} from "expo-audio";
 
 let configured = false;
 export async function configureAudioOnce() {
   if (configured) return;
   configured = true;
   try {
-    await Audio.setAudioModeAsync({
+    await setAudioModeAsync({
       allowsRecordingIOS: false,
       staysActiveInBackground: false,
       playsInSilentModeIOS: false, // respect Silent by default
-      interruptionModeIOS: Audio.INTERRUPTION_MODE_IOS_DO_NOT_MIX,
+      interruptionModeIOS: IOSInterruptionMode.DoNotMix,
       shouldDuckAndroid: true,
-      interruptionModeAndroid: Audio.INTERRUPTION_MODE_ANDROID_DO_NOT_MIX,
+      interruptionModeAndroid: AndroidInterruptionMode.DoNotMix,
       playThroughEarpieceAndroid: false,
     });
   } catch {}
@@ -24,7 +29,7 @@ export async function configureAudioOnce() {
 
 // ---- Warm cache (LRU: keep up to 3 sounds) ----
 const CACHE_LIMIT = 3;
-const cache = new Map(); // uri -> { sound, lastUsedAt }
+const cache = new Map(); // uri -> { player, lastUsedAt }
 
 function touch(uri) {
   const it = cache.get(uri);
@@ -35,14 +40,14 @@ function evictLRU() {
   if (cache.size <= CACHE_LIMIT) return;
   const arr = [...cache.entries()].sort((a, b) => a[1].lastUsedAt - b[1].lastUsedAt);
   const [oldUri, old] = arr[0];
-  try { old.sound.unloadAsync(); } catch {}
+  try { old.player.unloadAsync(); } catch {}
   cache.delete(oldUri);
 }
 
-async function ensureLoaded(sound) {
+async function ensureLoaded(player) {
   try {
-    const st = await sound.getStatusAsync();
-    return !!st?.isLoaded;
+    const st = await player.getStatusAsync();
+    return st?.isLoaded;
   } catch {
     return false;
   }
@@ -51,119 +56,106 @@ async function ensureLoaded(sound) {
 export async function warmAudio(uri) {
   if (!uri) return null;
 
-  // cache hit? verify it's still loaded
+  // cache hit? verify still loaded
   const hit = cache.get(uri);
   if (hit) {
-    if (await ensureLoaded(hit.sound)) {
+    if (await ensureLoaded(hit.player)) {
       touch(uri);
-      return hit.sound;
+      return hit.player;
     }
-    // stale/unloaded: drop and recreate
-    try { await hit.sound.unloadAsync(); } catch {}
+    try { await hit.player.unloadAsync(); } catch {}
     cache.delete(uri);
   }
 
   try {
-    const { sound } = await Audio.Sound.createAsync(
-      { uri },
-      { shouldPlay: false, isLooping: false, progressUpdateIntervalMillis: 250 },
-      null,
-      true // downloadFirst
-    );
-    try { await sound.setIsLoopingAsync(false); } catch {}
-    cache.set(uri, { sound, lastUsedAt: Date.now() });
+    const player = new AudioPlayer();
+    await player.loadAsync({ uri });
+    await player.setIsLoopingAsync(false);
+    cache.set(uri, { player, lastUsedAt: Date.now() });
     evictLRU();
-    return sound;
+    return player;
   } catch {
     return null;
   }
 }
 
-let current = { uri: null, sound: null, fading: false };
+let current = { uri: null, player: null, fading: false };
 
-function removeFromCacheBySound(snd) {
+function removeFromCacheByPlayer(p) {
   for (const [u, v] of cache) {
-    if (v.sound === snd) {
+    if (v.player === p) {
       cache.delete(u);
       break;
     }
   }
 }
 
-// Clean stop + unload current; also remove from cache and reset current
+// Clean stop + unload current
 export async function stopAndUnloadCurrent(fadeMs = 120) {
-  if (!current.sound) return;
-  const s = current.sound;
+  if (!current.player) return;
+  const p = current.player;
   if (current.fading) return;
   current.fading = true;
   try {
     // quick fade-out
-    try { await s.setVolumeAsync(1.0); } catch {}
+    try { await p.setVolumeAsync(1.0); } catch {}
     const steps = 4;
     const step = Math.max(1, Math.floor(fadeMs / steps));
     for (let i = steps - 1; i >= 0; i--) {
-      try { await s.setVolumeAsync(i / steps); } catch {}
+      try { await p.setVolumeAsync(i / steps); } catch {}
       await new Promise((r) => setTimeout(r, step));
     }
-    try { await s.stopAsync(); } catch {}
+    try { await p.stopAsync(); } catch {}
   } finally {
-    try { await s.unloadAsync(); } catch {}
-    removeFromCacheBySound(s);
-    if (current.sound === s) current = { uri: null, sound: null, fading: false };
+    try { await p.unloadAsync(); } catch {}
+    removeFromCacheByPlayer(p);
+    if (current.player === p) current = { uri: null, player: null, fading: false };
     else current.fading = false;
   }
 }
 
-// Play once from start. If SAME uri is already playing -> no-op (do nothing).
+// Play once from start
 export async function playOnce(uri, onEnd) {
   if (!uri) return;
 
-  // If the same sound is already playing, do nothing
-  if (current.uri === uri && current.sound) {
-    const st = await current.sound.getStatusAsync().catch(() => null);
+  if (current.uri === uri && current.player) {
+    const st = await current.player.getStatusAsync().catch(() => null);
     if (st?.isLoaded && st.isPlaying) return;
   }
 
-  // Stop any previous (including stale) before playing new
   await stopAndUnloadCurrent(80);
 
-  const s = (await warmAudio(uri)) || null;
-  if (!s) return;
+  const p = (await warmAudio(uri)) || null;
+  if (!p) return;
 
-  current = { uri, sound: s, fading: false };
+  current = { uri, player: p, fading: false };
 
-  s.setOnPlaybackStatusUpdate(async (st) => {
-    if (!st?.isLoaded) return;
-    if (st.didJustFinish) {
-      // On finish: stop + unload + remove from cache + reset current
-      try { await s.stopAsync(); } catch {}
-      try { await s.setIsLoopingAsync(false); } catch {}
-      try { await s.setStatusAsync({ positionMillis: 0, shouldPlay: false }); } catch {}
-      try { await s.unloadAsync(); } catch {}
-      removeFromCacheBySound(s);
-      if (current.sound === s) current = { uri: null, sound: null, fading: false };
+  p.addStatusUpdateListener(async (st) => {
+    if (st.status === AudioPlayerStatus.Finished) {
+      try { await p.stopAsync(); } catch {}
+      try { await p.unloadAsync(); } catch {}
+      removeFromCacheByPlayer(p);
+      if (current.player === p) current = { uri: null, player: null, fading: false };
       onEnd && onEnd();
     }
   });
 
   try {
-    await s.setIsLoopingAsync(false);
-    await s.setVolumeAsync(1.0);
-    await s.playFromPositionAsync(0); // one-shot
+    await p.setIsLoopingAsync(false);
+    await p.setVolumeAsync(1.0);
+    await p.playFromPositionAsync(0);
     touch(uri);
   } catch {}
 }
 
-// Warm neighbors (N-1, N+1)
 export async function warmNeighbors(uriArray) {
   (uriArray || []).forEach((u) => warmAudio(u));
 }
 
-// Stop everything when leaving screen
 export async function stopAllAudio() {
   await stopAndUnloadCurrent(80);
   for (const [, v] of cache) {
-    try { await v.sound.unloadAsync(); } catch {}
+    try { await v.player.unloadAsync(); } catch {}
   }
   cache.clear();
 }

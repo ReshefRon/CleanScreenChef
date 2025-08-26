@@ -1,13 +1,13 @@
 // screens/HomeScreen.js
 import React from "react";
+import { SafeAreaView } from "react-native-safe-area-context";
 import {
-  SafeAreaView,
-  StatusBar,
-  View,
-  Text,
-  StyleSheet,
-  Image,
-  Dimensions,
+   StatusBar,
+   View,
+   Text,
+   StyleSheet,
+   Image,
+   Dimensions,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import theme from "../theme";
