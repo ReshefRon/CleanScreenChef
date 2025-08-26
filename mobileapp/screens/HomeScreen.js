@@ -61,7 +61,7 @@ export default function HomeScreen({ navigation }) {
               label="Open Existing Recipe"
               onPress={() => {
                 // TODO: navigate to your Recipes list when ready
-                // navigation.navigate("Recipes");
+                 navigation.navigate("Recipes");
               }}
             />
           </View>

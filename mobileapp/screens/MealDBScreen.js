@@ -3,11 +3,8 @@
 // - Floating "card" UI (nearly full-screen) with dimmed backdrop.
 // - Header: Back (webview goBack; hidden on first page), Create (only on recipe page), Exit (close modal).
 // - On entering a recipe page: prompt "Create recipe?"; if "No", you can still tap Create later.
-// - Uses RandomLoader during initial load (transition from Home) and while submitting to backend.
-// - On 201 -> success alert with "Stay on site" / "Back to Home" (close modal).
-// - On 409 -> already exists alert; if on recipe page and canGoBack -> goBack().
-//
-// TIP: For true modal presentation, set your Stack.Screen options to { presentation: 'transparentModal', headerShown: false }.
+// - Uses RandomLoader during initial load and while submitting to backend.
+// - Success/exists/error are shown with a styled StatusDialog instead of system alerts.
 
 import React, { useCallback, useRef, useState } from "react";
 import {
@@ -22,7 +19,31 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { WebView } from "react-native-webview";
 import RandomLoader from "../components/RandomLoader";
+import StatusDialog from "../components/StatusDialog";
 import theme from "../theme";
+
+// Lightweight fun messaging for a younger audience
+const punch = {
+  success: [
+    "Chef’s kiss! 😘",
+    "Nailed it! 🔥",
+    "Saved to your cookbook! 📚",
+    "Cooking level +1 ⭐",
+  ],
+  exists: [
+    "Already on the menu! 🍽️",
+    "Seen it! 👀",
+    "No doubles, chef! 👩🏻‍🍳",
+  ],
+  error: [
+    "Spilled some sauce… 😅",
+    "Kitchen gremlins at work 👾",
+    "That didn’t bake right 🥧",
+  ],
+};
+function oneOf(arr) {
+  return arr[Math.floor(Math.random() * arr.length)];
+}
 
 const { width, height } = Dimensions.get("window");
 
@@ -51,15 +72,14 @@ export default function MealDBScreen({ navigation }) {
   const [currentMeal, setCurrentMeal] = useState(null); // { id, name, url }
   const [canGoBack, setCanGoBack] = useState(false);
 
-  const [initialLoading, setInitialLoading] = useState(true); // loader between Home -> modal first render
-  const [submitting, setSubmitting] = useState(false); // loader while creating
+  const [initialLoading, setInitialLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
 
   // Guard to avoid duplicate prompts on the same navigation burst
   const lastPromptUrlRef = useRef(null);
   const lastPromptAtRef = useRef(0);
 
   const onPressBack = useCallback(() => {
-    // If the site has history, go back within WebView; else close the modal
     if (canGoBack) webRef.current?.goBack();
     else navigation.goBack();
   }, [canGoBack, navigation]);
@@ -67,6 +87,20 @@ export default function MealDBScreen({ navigation }) {
   const onPressExit = useCallback(() => {
     navigation.goBack();
   }, [navigation]);
+
+  const [dialog, setDialog] = useState({
+    visible: false,
+    type: "success",
+    title: "",
+    message: "",
+    after: null,
+  });
+
+  const closeDialog = React.useCallback(() => {
+    const next = dialog.after;
+    setDialog((d) => ({ ...d, visible: false, after: null }));
+    if (next) next();
+  }, [dialog.after]);
 
   const startProcessing = useCallback(
     async (meal) => {
@@ -80,48 +114,79 @@ export default function MealDBScreen({ navigation }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id: String(meal.id), name: meal.name }),
         });
-        const data = await res.json().catch(() => ({}));
 
-        if (res.status === 201) {
+        const ct = res.headers?.get?.("content-type") || "";
+        let raw = "";
+        try {
+          raw = await res.text();
+        } catch {}
+        let data = {};
+        if (ct.includes("application/json")) {
+          try {
+            data = JSON.parse(raw);
+          } catch {}
+        }
+        console.log("[MealDB import] status:", res.status, "body:", raw);
+
+        // Treat success on 201 OR 2xx with status:'created' / id present
+        const looksCreated =
+          res.status === 201 ||
+          (res.ok &&
+            (data?.status === "created" ||
+              typeof data?.id !== "undefined"));
+
+        if (looksCreated) {
           setSubmitting(false);
-          Alert.alert(
-            "Success",
-            "Recipe created successfully.",
-            [
-              { text: "Stay on site" },
-              { text: "Back to Home", onPress: () => navigation.goBack() },
-            ],
-            { cancelable: false }
-          );
+          setDialog({
+            visible: true,
+            type: "success",
+            title: "Recipe created",
+            message: `${oneOf(punch.success)}\nSaved successfully${
+              data?.id ? " (ID " + data.id + ")" : ""
+            }.`,
+            after: () => navigation.goBack(),
+            secondaryLabel: "Stay on page",
+          });
           return;
         }
 
         if (res.status === 409) {
           setSubmitting(false);
-          Alert.alert(
-            "Already exists",
-            "This recipe already exists. Please choose another recipe.",
-            [
-              {
-                text: "OK",
-                onPress: () => {
-                  if (isRecipePage && canGoBack) webRef.current?.goBack();
-                },
-              },
-            ],
-            { cancelable: true }
-          );
+          setDialog({
+            visible: true,
+            type: "exists",
+            title: "Already exists",
+            message: `${oneOf(punch.exists)}\nThis recipe is already in your collection.`,
+            after: () => {
+              if (isRecipePage && canGoBack) webRef.current?.goBack();
+            },
+          });
           return;
         }
 
         setSubmitting(false);
-        Alert.alert(
-          "Error",
-          data?.detail?.message || data?.detail || "Failed to create recipe."
-        );
+        const msg =
+          (data && (data.detail?.message || data.detail)) ||
+          (raw && raw.slice(0, 300)) ||
+          "Failed to create recipe.";
+        setDialog({
+          visible: true,
+          type: "error",
+          title: "Import failed",
+          message: `${oneOf(punch.error)}\nHTTP ${res.status}: ${msg}`,
+          secondaryLabel: "Stay on page",
+        });
       } catch (e) {
         setSubmitting(false);
-        Alert.alert("Network error", e?.message || "Failed to reach the server.");
+        setDialog({
+          visible: true,
+          type: "error",
+          title: "Network error",
+          message: `${oneOf(punch.error)}\n${
+            e?.message || "Failed to reach the server."
+          }`,
+          secondaryLabel: "Stay on page",
+        });
       }
     },
     [submitting, isRecipePage, canGoBack, navigation]
@@ -133,7 +198,7 @@ export default function MealDBScreen({ navigation }) {
       setWebUrl(url);
       setCanGoBack(!!navState.canGoBack);
 
-      // Initial loader stops on first navigation callback (or you can switch to onLoadEnd)
+      // Stop initial loader on first navigation callback
       if (initialLoading) setInitialLoading(false);
 
       try {
@@ -192,7 +257,11 @@ export default function MealDBScreen({ navigation }) {
               accessibilityLabel="Back"
               hitSlop={10}
             >
-              <Ionicons name="chevron-back" size={22} color="rgba(0,0,0,0.85)" />
+              <Ionicons
+                name="chevron-back"
+                size={22}
+                color="rgba(0,0,0,0.85)"
+              />
             </Pressable>
           ) : (
             <View style={styles.iconBtnPlaceholder} />
@@ -240,7 +309,13 @@ export default function MealDBScreen({ navigation }) {
         </View>
 
         {/* WebView */}
-        <View style={{ flex: 1, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border }}>
+        <View
+          style={{
+            flex: 1,
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: theme.colors.border,
+          }}
+        >
           <WebView
             ref={webRef}
             source={{ uri: webUrl }}
@@ -248,7 +323,7 @@ export default function MealDBScreen({ navigation }) {
             startInLoadingState={false} // we show our own RandomLoader instead
             onLoadStart={() => {
               if (!initialLoading) {
-                // after first paint, you can optionally show per-page loader here
+                // you can optionally show per-page loader here
               }
             }}
             onLoadEnd={() => {
@@ -269,6 +344,19 @@ export default function MealDBScreen({ navigation }) {
           </View>
         )}
       </View>
+
+      {/* Styled status dialog */}
+      <StatusDialog
+        visible={dialog.visible}
+        type={dialog.type}
+        title={dialog.title}
+        message={dialog.message}
+        primaryLabel={dialog.type === "success" ? "🏠 Back to Home" : "OK"}
+        onPrimary={closeDialog}
+        secondaryLabel={dialog.secondaryLabel}
+        onSecondary={() => setDialog((d) => ({ ...d, visible: false }))}
+        onRequestClose={() => setDialog((d) => ({ ...d, visible: false }))}
+      />
     </View>
   );
 }

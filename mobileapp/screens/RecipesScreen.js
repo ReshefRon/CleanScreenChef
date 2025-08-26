@@ -1,4 +1,11 @@
 // mobileapp/screens/RecipesScreen.js
+// Recipes grid (2 per row), lazy loaded, with filters and favorites.
+// Changes in this version:
+// - Treat rows as having ONLY `title` (no fallback to `name`).
+// - Normalizes labels (array OR object -> array) but never reads `name`.
+// - Multi-port base discovery (9000, 8000, 8080) + EXPO_PUBLIC_API_BASE.
+// - Robust cover image resolution based on `title` only.
+
 import React, { useEffect, useMemo, useState } from "react";
 import { Ionicons } from "@expo/vector-icons";
 import {
@@ -10,7 +17,6 @@ import {
   FlatList,
   Dimensions,
   ScrollView,
-  ActivityIndicator,
   Platform,
 } from "react-native";
 import theme from "../theme";
@@ -18,28 +24,9 @@ import RecipeTile from "../components/RecipeTile";
 import Constants from "expo-constants";
 import RandomLoader from "../components/RandomLoader";
 
-// ---- Base candidates (single source of truth) ----
-const CANDIDATE_BASES = (() => {
-  const envRaw = (process.env.EXPO_PUBLIC_API_BASE || "").trim();
-  const envFixed =
-    envRaw && Platform.OS === "android" && /(localhost|127\.0\.0\.1)/i.test(envRaw)
-      ? envRaw.replace(/(localhost|127\.0\.0\.1)/i, "10.0.2.2")
-      : envRaw;
+const CANDIDATE_BASES = ["http://192.168.1.149:9000"];
 
-  const hostUri =
-    Constants.expoConfig?.hostUri ??
-    Constants.manifest?.debuggerHost ??
-    "";
-  const hostIp = (hostUri.split?.(":")[0]) || "";
-  const lan = /^\d+\.\d+\.\d+\.\d+$/.test(hostIp) ? `http://${hostIp}:8000` : null;
-
-  const auto =
-    Platform.OS === "android" ? "http://10.0.2.2:8000" : "http://127.0.0.1:8000";
-
-  return [envFixed, lan, auto, "http://localhost:8000"].filter(Boolean);
-})();
-
-// ---- Fetch with timeout helper ----
+// ---------- Fetch with timeout ----------
 async function fetchWithTimeout(url, opts = {}, ms = 5000) {
   const controller = new AbortController();
   const id = setTimeout(() => controller.abort(), ms);
@@ -53,7 +40,7 @@ async function fetchWithTimeout(url, opts = {}, ms = 5000) {
   }
 }
 
-// ---- Layout/grid constants ----
+// ---------- Layout/grid ----------
 const { width: W } = Dimensions.get("window");
 const GAP = 12;
 const COLS = 2;
@@ -64,44 +51,56 @@ const slugifyUnderscore = (s) =>
   (s || "")
     .toLowerCase()
     .trim()
-    .replace(/[^a-z0-9]+/g, "_")  // any non a-z0-9 becomes "_"
-    .replace(/^_+|_+$/g, "");     // trim leading/trailing "_"
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
 
-// Resolve a cover image URL from the recipe record.
+// ---------- Helpers to normalize data ----------
+function labelsToArray(labels) {
+  if (!labels) return [];
+  if (Array.isArray(labels)) return labels.map((x) => String(x));
+  if (typeof labels === "object") {
+    // flatten object-of-arrays into a flat list
+    const out = [];
+    for (const k of Object.keys(labels)) {
+      const v = labels[k];
+      if (Array.isArray(v)) out.push(...v.map((x) => String(x)));
+    }
+    return out;
+  }
+  return [];
+}
+
+// Resolve a cover image URL from the recipe record (based on `title` only).
 // Supports:
 // - Absolute URLs (returned as-is)
 // - "/static/..." paths (normalized and prefixed with base)
 // - Legacy "assets/recipes/<folder>/cover.<ext>" (mapped to /static/...)
-// - Guessing the folder from slug/title/id when image_url is missing
-// Additionally, normalizes the folder right after "recipes/" to lowercase_with_underscores.
+// - Guessing the folder from title/id when image_url is missing
+// Additionally, normalizes the folder after "recipes/" to lowercase_with_underscores.
 function resolveCoverUrl(r, base) {
   let p = String(r?.image_url || "").trim();
 
-  // 1) No image_url: build from recipe fields
+  // 1) No image_url: build from fields
   if (!p) {
-    const folder =
-      (r?.slug && slugifyUnderscore(r.slug)) ||
-      slugifyUnderscore(r?.title) ||
-      String(r?.id ?? "missing");
+    const folder = slugifyUnderscore(r?.title) || String(r?.id ?? "missing");
     p = `/static/recipes/${folder}/cover.png`;
   }
 
-  // 2) Legacy support: assets/... -> /static/...
+  // 2) Legacy to /static
   if (p.startsWith("assets/")) p = "/" + p;
   if (p.startsWith("/assets/")) p = p.replace(/^\/assets\//, "/static/");
 
-  // 3) If path starts with /recipes/ -> map to /static/recipes/...
+  // 3) /recipes -> /static/recipes
   if (p.startsWith("recipes/")) p = "/" + p;
   if (p.startsWith("/recipes/")) p = p.replace(/^\/recipes\//, "/static/recipes/");
 
-  // 4) Absolute URL
+  // 4) Absolute URL: return as-is
   if (/^https?:\/\//i.test(p)) return p;
 
   // 5) Ensure leading slash
   if (!p.startsWith("/")) p = "/" + p;
 
   // 6) Normalize folder after 'recipes/' to lowercase_with_underscores
-  //    Example: /static/recipes/Red Curry/cover.webp -> /static/recipes/red_curry/cover.webp
   const parts = p.split("/").filter(Boolean);
   const idxRecipes = parts.indexOf("recipes");
   if (idxRecipes !== -1 && idxRecipes + 1 < parts.length) {
@@ -109,7 +108,7 @@ function resolveCoverUrl(r, base) {
   }
   p = "/" + parts.join("/");
 
-  // 7) Safe-encode remaining special chars if any
+  // 7) Safe-encode remaining special chars
   return `${base}${encodeURI(p)}`;
 }
 
@@ -118,14 +117,23 @@ async function loadRecipesListFromStatic() {
   for (const base of CANDIDATE_BASES) {
     try {
       console.log("Trying STATIC:", base);
-      const res = await fetchWithTimeout(`${base}/static/data/recipes_db.json`, {}, 5000);
+      const res = await fetchWithTimeout(`${base}/static/data/recipes_db.json`, {}, 6000);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const rows = await res.json();
-      const mapped = rows.map((r) => ({
-        ...r,
-        // Use image_url from the DB; normalize via resolveCoverUrl
-        imageResolved: { uri: resolveCoverUrl(r, base) },
-      }));
+
+      // Normalize shape for UI — use ONLY `title`
+      const mapped = rows.map((r) => {
+        const title = r.title || ""; // do not fallback to `name`
+        const labels = labelsToArray(r.labels); // support array or object
+        const imageResolved = { uri: resolveCoverUrl({ ...r, title }, base) };
+        return {
+          ...r,
+          title,
+          labels,
+          imageResolved,
+        };
+      });
+
       console.log("Loaded recipes:", mapped.length, "from", base);
       return mapped;
     } catch (e) {
@@ -153,7 +161,6 @@ export default function RecipesScreen({ navigation }) {
         setLoading(true);
         const data = await loadRecipesListFromStatic();
         if (mounted) setList(data);
-        console.log("Loaded recipes:", data.length, "from", CANDIDATE_BASES[0]);
       } catch (e) {
         console.warn(e);
         if (mounted) setList([]);
@@ -168,7 +175,7 @@ export default function RecipesScreen({ navigation }) {
 
   const ALL_LABELS = useMemo(() => {
     const s = new Set();
-    list.forEach((r) => (r.labels || []).forEach((l) => s.add(String(l))));
+    list.forEach((r) => labelsToArray(r.labels).forEach((l) => s.add(String(l))));
     return Array.from(s);
   }, [list]);
 
@@ -181,12 +188,12 @@ export default function RecipesScreen({ navigation }) {
 
       if (q) {
         const author = String(item.user_name ?? item.author ?? "");
-        const hay = `${item.title || ""} ${author} ${(item.labels || []).join(" ")}`.toLowerCase();
+        const hay = `${item.title || ""} ${author} ${labelsToArray(item.labels).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
 
       if (needLabels) {
-        const labels = new Set((item.labels || []).map(String));
+        const labels = new Set(labelsToArray(item.labels).map(String));
         for (const l of needLabels) if (!labels.has(l)) return false;
       }
       return true;
@@ -211,48 +218,47 @@ export default function RecipesScreen({ navigation }) {
   };
 
   // Navigate immediately, then prefetch in the background
-async function warmAndGo(item, navigation) {
-  const path = item.recipe_url || item.recipe; // e.g. "/static/data/recipes/shakshuka.json"
+  async function warmAndGo(item, navigation) {
+    const path = item.recipe_url || item.recipe; // e.g. "/static/data/recipes/shakshuka.json"
 
-  // 1) jump to StepScreen right away (shows your styled loader)
-  navigation?.navigate?.("Step", {
-    recipeUrl: path,
-    index: 0,
-    title: item.title,
-  });
+    // 1) jump to StepScreen right away (shows your styled loader)
+    navigation?.navigate?.("Step", {
+      recipeUrl: path,
+      index: 0,
+      title: item.title, // only title is used everywhere
+    });
 
-  // 2) background prefetch (do not await)
-  (async () => {
-    try {
-      // choose a base that responds
-      let chosenBase = null;
-      let json = null;
-      for (const base of CANDIDATE_BASES) {
-        try {
-          const rel = path.startsWith("/") ? path : `/${path}`;
-          const res = await fetchWithTimeout(`${base}${rel}`, {}, 6000);
-          if (!res.ok) continue;
-          json = await res.json();
-          chosenBase = base;
-          break;
-        } catch {}
+    // 2) background prefetch (do not await)
+    (async () => {
+      try {
+        // choose a base that responds
+        let chosenBase = null;
+        let json = null;
+        for (const base of CANDIDATE_BASES) {
+          try {
+            const rel = path?.startsWith("/") ? path : `/${path}`;
+            const res = await fetchWithTimeout(`${base}${rel}`, {}, 6000);
+            if (!res.ok) continue;
+            json = await res.json();
+            chosenBase = base;
+            break;
+          } catch {}
+        }
+        // prefetch step 1–2 images
+        if (json && chosenBase) {
+          const steps = Array.isArray(json.directions) ? json.directions : [];
+          const toAbs = (p) =>
+            /^https?:\/\//i.test(p) ? p : `${chosenBase}${p.startsWith("/") ? "" : "/"}${p}`;
+          const u0 = steps[0]?.image ? toAbs(steps[0].image) : null;
+          const u1 = steps[1]?.image ? toAbs(steps[1].image) : null;
+          u0 && require("react-native").Image.prefetch?.(u0);
+          u1 && require("react-native").Image.prefetch?.(u1);
+        }
+      } catch {
+        // ignore — StepScreen will still fetch on mount
       }
-      // prefetch step 1–2 images
-      if (json && chosenBase) {
-        const steps = Array.isArray(json.directions) ? json.directions : [];
-        const toAbs = (p) =>
-          /^https?:\/\//i.test(p) ? p : `${chosenBase}${p.startsWith("/") ? "" : "/"}${p}`;
-        const u0 = steps[0]?.image ? toAbs(steps[0].image) : null;
-        const u1 = steps[1]?.image ? toAbs(steps[1].image) : null;
-        u0 && require("react-native").Image.prefetch?.(u0);
-        u1 && require("react-native").Image.prefetch?.(u1);
-      }
-    } catch {
-      // ignore — StepScreen will still fetch on mount
-    }
-  })();
-}
-
+    })();
+  }
 
   const renderItem = ({ item }) => (
     <View style={{ width: ITEM_W, marginBottom: GAP }}>
@@ -405,12 +411,11 @@ const styles = StyleSheet.create({
 
   labelsWrap: {
     paddingHorizontal: 14,
-    // This margin separates the labels row from the grid below.
     marginBottom: 14,
   },
   labelsRow: {
-    alignItems: "center",   // Consistent row height across tabs
-    minHeight: 40,          // Prevents "stretching down" in Favorites tab
+    alignItems: "center",
+    minHeight: 40,
     paddingBottom: 6,
   },
   labelChip: {

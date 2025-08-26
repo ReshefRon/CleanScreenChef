@@ -4,30 +4,9 @@
 
 import { Platform } from "react-native";
 
-// ---------- Base URL candidates (single source of truth) ----------
-export const computeCandidateBases = () => {
-  // Try, in order: explicit env, LAN (if running in Expo dev with a LAN IP), Android emulator, iOS localhost.
-  let Constants = {};
-  try { Constants = require("expo-constants").default ?? {}; } catch {}
-
-  const envRaw = (process.env.EXPO_PUBLIC_API_BASE || "").trim();
-  const envFixed =
-    envRaw && Platform.OS === "android" && /(localhost|127\.0\.0\.1)/i.test(envRaw)
-      ? envRaw.replace(/(localhost|127\.0\.0\.1)/i, "10.0.2.2")
-      : envRaw;
-
-  const hostUri =
-    Constants.expoConfig?.hostUri ??
-    Constants.manifest?.debuggerHost ??
-    "";
-  const hostIp = (hostUri.split?.(":")[0]) || "";
-  const lan = /^\d+\.\d+\.\d+\.\d+$/.test(hostIp) ? `http://${hostIp}:8000` : null;
-
-  const emulatorAuto =
-    Platform.OS === "android" ? "http://10.0.2.2:8000" : "http://127.0.0.1:8000";
-
-  return [envFixed, lan, emulatorAuto, "http://localhost:8000"].filter(Boolean);
-};
+export function computeCandidateBases() {
+  return ["http://192.168.1.149:9000"];
+}
 
 // ---------- Networking helpers ----------
 export async function fetchWithTimeout(url, opts = {}, ms = 8000) {
