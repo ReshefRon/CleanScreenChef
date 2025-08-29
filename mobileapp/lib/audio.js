@@ -89,8 +89,7 @@ export async function warmAudio(uri) {
     cache.set(uri, { player, lastUsedAt: Date.now() });
     evictLRU();
     return player;
-  } catch (e) {
-    console.warn("warmAudio failed for", uri, e);
+  } catch {
     return null;
   }
 }
@@ -145,7 +144,6 @@ export async function playOnce(uri, onEnd) {
 
   const p = (await warmAudio(uri)) || null;
   if (!p) {
-    console.warn("playOnce: warmAudio returned null for", uri);
     return;
   }
 
@@ -168,9 +166,7 @@ export async function playOnce(uri, onEnd) {
     await p.setVolumeAsync(1.0);
     await p.playFromPositionAsync(0);
     touch(uri);
-  } catch (e) {
-    console.warn("playOnce: failed to start", uri, e);
-  }
+  } catch {}
 }
 
 export async function warmNeighbors(uriArray) {

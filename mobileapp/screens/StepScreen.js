@@ -195,7 +195,6 @@ export default function StepScreen({ route, navigation }) {
         <View style={styles.textWrap}>
           <Pressable
             onPress={async () => {
-              console.log('PLAY tap, uri=', step?.audioUri);
               if (step?.audioUri) await playOnce(step.audioUri);
             }}
             onLongPress={() => stopAndUnloadCurrent(120)} // optional emergency stop
