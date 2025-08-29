@@ -1,23 +1,33 @@
 // screens/HomeScreen.js
-import React from "react";
+import React, { useState } from "react";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
-   StatusBar,
-   View,
-   Text,
-   StyleSheet,
-   Image,
-   Dimensions,
+  StatusBar,
+  View,
+  Text,
+  StyleSheet,
+  Image,
+  Dimensions,
+  TouchableOpacity,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import theme from "../theme";
 import { timeGreeting } from "../utils/greeting";
 import PrimaryButton from "../components/PrimaryButton";
+import SettingsModal from "../components/SettingsModal";
+import AboutModal from "../components/AboutModal";
 
 const { height, width } = Dimensions.get("window");
 
 export default function HomeScreen({ navigation }) {
   const userName = "Ron";
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [settings, setSettings] = useState({
+    audio: { enabled: true, voice: "female_1", volume: 0.8 },
+    permissions: { soundMedia: true, microphone: false },
+  });
 
   return (
     <SafeAreaView style={{ flex: 1 }}>
@@ -28,6 +38,23 @@ export default function HomeScreen({ navigation }) {
         end={{ x: 0.5, y: 1 }}
         style={styles.container}
       >
+        {/* Top floating buttons (transparent) */}
+        <View style={styles.topButtons}>
+          <TouchableOpacity
+            onPress={() => setAboutOpen(true)}
+            style={styles.iconBtnTransparent}
+          >
+            <Text style={styles.iconGlyph}>ℹ️</Text>
+          </TouchableOpacity>
+          <View style={{ flex: 1 }} />
+          <TouchableOpacity
+            onPress={() => setSettingsOpen(true)}
+            style={styles.iconBtnTransparent}
+          >
+            <Text style={styles.iconGlyph}>⚙️</Text>
+          </TouchableOpacity>
+        </View>
+
         <View style={styles.upperHalf}>
           <Image
             source={require("../assets/logo.png")}
@@ -46,12 +73,10 @@ export default function HomeScreen({ navigation }) {
             <PrimaryButton
               label="Scan Recipe"
               onPress={() => {
-                // TODO: navigate to your Scan screen when ready
                 // navigation.navigate("Scan");
               }}
             />
 
-            {/* Navigate to TheMealDB browser screen (all functionality moved there) */}
             <PrimaryButton
               label="Upload from MealDB"
               onPress={() => navigation.navigate("MealDB")}
@@ -60,21 +85,52 @@ export default function HomeScreen({ navigation }) {
             <PrimaryButton
               label="Open Existing Recipe"
               onPress={() => {
-                // TODO: navigate to your Recipes list when ready
-                 navigation.navigate("Recipes");
+                navigation.navigate("Recipes");
               }}
             />
+          </View>
+
+          {/* Footer credit directly under the block (outside the sheet) */}
+          <View style={styles.footer}>
+            <Text style={styles.footerText}>
+              © 2025 Ron Reshef – All rights reserved
+            </Text>
           </View>
         </View>
 
         <View style={styles.bottomAccent} />
       </LinearGradient>
+
+      {/* Modals */}
+      <SettingsModal
+        visible={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        value={settings}
+        onChange={setSettings}
+      />
+      <AboutModal visible={aboutOpen} onClose={() => setAboutOpen(false)} />
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+
+  topButtons: {
+    position: "absolute",
+    top: 10,
+    left: 12,
+    right: 12,
+    zIndex: 10,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  iconBtnTransparent: {
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+  },
+  iconGlyph: { fontSize: 18, color: theme.colors.text },
 
   upperHalf: {
     flex: 1,
@@ -109,6 +165,17 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border,
     ...theme.shadow.soft,
+  },
+
+  // <-- changed footer: no absolute positioning
+  footer: {
+    alignItems: "center",
+    marginTop: theme.spacing.sm,
+  },
+  footerText: {
+    color: theme.colors.muted,
+    fontSize: 12,
+    textAlign: "center",
   },
 
   bottomAccent: {
