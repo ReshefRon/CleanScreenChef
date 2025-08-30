@@ -7,12 +7,11 @@
 // - Success/exists/error are shown with a styled StatusDialog instead of system alerts.
 
 import React, { useCallback, useRef, useState } from "react";
+import { useFocusEffect } from "@react-navigation/native";
 import {
   View,
   Text,
   Pressable,
-  Alert,
-  Platform,
   StyleSheet,
   Dimensions,
 } from "react-native";
@@ -23,28 +22,6 @@ import StatusDialog from "../components/StatusDialog";
 import theme from "../theme";
 import ImportProgressModal from "../components/ImportProgressModal";
 
-// Lightweight fun messaging for a younger audience
-const punch = {
-  success: [
-    "Chef’s kiss! 😘",
-    "Nailed it! 🔥",
-    "Saved to your cookbook! 📚",
-    "Cooking level +1 ⭐",
-  ],
-  exists: [
-    "Already on the menu! 🍽️",
-    "Seen it! 👀",
-    "No doubles, chef! 👩🏻‍🍳",
-  ],
-  error: [
-    "Spilled some sauce… 😅",
-    "Kitchen gremlins at work 👾",
-    "That didn’t bake right 🥧",
-  ],
-};
-function oneOf(arr) {
-  return arr[Math.floor(Math.random() * arr.length)];
-}
 
 const { width, height } = Dimensions.get("window");
 
@@ -69,6 +46,18 @@ function prettyName(slug) {
 export default function MealDBScreen({ navigation }) {
   const webRef = useRef(null);
 
+  // Allows exactly one approved navigation after pressing "No"
+const allowNextNavRef = useRef(false);
+const approvedUrlRef = useRef(null);
+
+// Holds the pending recipe link info while the dialog is open
+const [confirmNav, setConfirmNav] = useState({
+  open: false,
+  id: null,
+  name: "",
+  url: "",
+});
+
   const [webUrl, setWebUrl] = useState("https://www.themealdb.com/");
   const [isRecipePage, setIsRecipePage] = useState(false);
   const [currentMeal, setCurrentMeal] = useState(null); // { id, name, url }
@@ -78,10 +67,6 @@ export default function MealDBScreen({ navigation }) {
   const [submitting, setSubmitting] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);     
   const [progress, setProgress] = useState(null);
-
-  // Guard to avoid duplicate prompts on the same navigation burst
-  const lastPromptUrlRef = useRef(null);
-  const lastPromptAtRef = useRef(0);
 
   const onPressBack = useCallback(() => {
     if (canGoBack) webRef.current?.goBack();
@@ -99,6 +84,21 @@ export default function MealDBScreen({ navigation }) {
     message: "",
     after: null,
   });
+
+  useFocusEffect(
+    useCallback(() => {
+      // on focus: clear stale approvals
+      allowNextNavRef.current = false;
+      approvedUrlRef.current = null;
+
+      return () => {
+        // on blur/unmount: clear again
+        allowNextNavRef.current = false;
+        approvedUrlRef.current = null;
+      };
+    }, [])
+  );
+
 
   const closeDialog = React.useCallback(() => {
     const next = dialog.after;
@@ -187,14 +187,43 @@ export default function MealDBScreen({ navigation }) {
     [submitting, navigation]
   );
 
+    const onShouldStart = useCallback((req) => {
+      const url = req?.url || "";
+      try {
+        const u = new URL(url);
+        const decodedPath = decodeURI(u.pathname);
+        const match = MEAL_RE.exec(decodedPath);
 
-  const handleNavChange = useCallback(
+        if (match) {
+          // Allow exactly one navigation ONLY for the previously approved URL
+          if (allowNextNavRef.current && approvedUrlRef.current === url) {
+            allowNextNavRef.current = false;
+            approvedUrlRef.current = null;
+            return true;
+          }
+
+          // Any other case: reset the flag and open the dialog
+          allowNextNavRef.current = false;
+          approvedUrlRef.current = null;
+
+          const id = match[1];
+          const name = prettyName(match[2]);
+          setConfirmNav({ open: true, id, name, url });
+          return false; // block initial navigation every time
+        }
+      } catch {
+        // parsing failed → allow navigation
+      }
+      return true; // non-recipe URLs navigate as usual
+    }, []);
+
+
+    const handleNavChange = useCallback(
     (navState) => {
       const url = navState.url || "";
       setWebUrl(url);
       setCanGoBack(!!navState.canGoBack);
 
-      // Stop initial loader on first navigation callback
       if (initialLoading) setInitialLoading(false);
 
       try {
@@ -206,24 +235,6 @@ export default function MealDBScreen({ navigation }) {
           const name = prettyName(match[2]);
           setIsRecipePage(true);
           setCurrentMeal({ id, name, url });
-
-          // Prompt once per navigation burst; still allow Create button later
-          const now = Date.now();
-          const TOO_SOON_MS = 800;
-          const isSameUrl = lastPromptUrlRef.current === url;
-          const isTooSoon = now - lastPromptAtRef.current < TOO_SOON_MS;
-          if (!(isSameUrl && isTooSoon)) {
-            lastPromptUrlRef.current = url;
-            lastPromptAtRef.current = now;
-            Alert.alert(
-              "Create recipe?",
-              `Do you want to create the recipe for “${name}”?`,
-              [
-                { text: "No", style: "cancel" },
-                { text: "Yes", onPress: () => startProcessing({ id, name }) },
-              ]
-            );
-          }
         } else {
           setIsRecipePage(false);
           setCurrentMeal(null);
@@ -233,8 +244,9 @@ export default function MealDBScreen({ navigation }) {
         setCurrentMeal(null);
       }
     },
-    [initialLoading, startProcessing]
+    [initialLoading]
   );
+
 
   // --- UI ---
   return (
@@ -300,16 +312,9 @@ export default function MealDBScreen({ navigation }) {
         <WebView
           ref={webRef}
           source={{ uri: webUrl }}
-          onNavigationStateChange={handleNavChange}
-          startInLoadingState={false} // we show our own RandomLoader instead
-          onLoadStart={() => {
-            if (!initialLoading) {
-              // optional per-page loader hook
-            }
-          }}
-          onLoadEnd={() => {
-            // no-op; initialLoading handled in nav change
-          }}
+          onShouldStartLoadWithRequest={onShouldStart}   // ← intercept recipe clicks
+          onNavigationStateChange={handleNavChange}      // keep whatever you already had
+          startInLoadingState={false}
         />
       </View>
 
@@ -328,16 +333,31 @@ export default function MealDBScreen({ navigation }) {
 
     {/* Styled status dialog (legacy) */}
     <StatusDialog
-      visible={dialog.visible}
-      type={dialog.type}
-      title={dialog.title}
-      message={dialog.message}
-      primaryLabel={dialog.type === "success" ? "🏠 Back to Home" : "OK"}
-      onPrimary={closeDialog}
-      secondaryLabel={dialog.secondaryLabel}
-      onSecondary={() => setDialog((d) => ({ ...d, visible: false }))}
-      onRequestClose={() => setDialog((d) => ({ ...d, visible: false }))}
-    />
+        visible={confirmNav.open}
+        title="Create recipe?"
+        message={`Do you want to create the recipe for “${confirmNav.name}”?`}
+        secondaryLabel="Yes"
+        onSecondary={() => {
+          const { id, name } = confirmNav;
+          setConfirmNav({ open: false, id: null, name: "", url: "" });
+          startProcessing({ id, name });
+        }}
+        primaryLabel="No"
+        onPrimary={() => {
+          // approve only this target once
+          allowNextNavRef.current = true;
+          approvedUrlRef.current = confirmNav.url;
+
+          const target = confirmNav.url;
+          setConfirmNav({ open: false, id: null, name: "", url: "" });
+          setWebUrl(target);
+        }}
+        onRequestClose={() => setConfirmNav((s) => ({ ...s, open: false }))}
+      />
+
+
+
+
 
     {/* NEW: multi-step Import Progress Modal */}
     <ImportProgressModal
