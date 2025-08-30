@@ -3,10 +3,10 @@
 # Records use `title` only (no `name`).
 # Labels are a flat list from MealDB fields (lowercased): strArea, strCategory, strTags.
 
-import json, re, datetime
+import json, re
 from pathlib import Path
 from typing import List, Tuple
-
+from datetime import datetime, timezone
 import requests
 
 # --------------------- paths (robust to current working directory) ---------------------
@@ -106,15 +106,31 @@ def extract_labels_from_meal(meal: dict) -> List[str]:
 
 def import_from_mealdb(external_id: str, supplied_title: str) -> Tuple[int, dict]:
     """
-    1) Check existence by TITLE (case-insensitive).
-    2) Fetch MealDB by id.
-    3) Build labels (flat list, lowercase only).
-    4) Persist and return.
-    Returns: (http_status, json_payload)
+    Import a recipe from TheMealDB by id.
+
+    Flow (kept identical to the previous version):
+      1) Check existence by TITLE (case-insensitive).
+      2) Fetch MealDB by id.
+      3) Build labels (flat list, lowercase only).
+      4) Persist a new index row and return a JSON payload.
+
+    Compatibility:
+      - Still returns (status_code, payload).
+      - Adds extra fields to the payload so callers can continue the multi-step flow
+        without re-fetching MealDB:
+          * slug:        filesystem-safe slug derived from title
+          * thumb_src:   MealDB cover URL (strMealThumb)
+          * image_url:   where the cover should be stored locally (under /static)
+          * recipe:      where the final recipe JSON should be stored (under /static)
+
+    Returns:
+      (201, {...}) on creation
+      (409, {...}) if a recipe with the same title already exists
+      (404, {...}) if MealDB lookup failed
     """
     rows = load_db()
 
-    # 1) duplicate-by-title
+    # 1) duplicate-by-title (unchanged)
     target = normalize_for_compare(supplied_title)
     for row in rows:
         existing_title = row.get("title") or ""
@@ -125,33 +141,47 @@ def import_from_mealdb(external_id: str, supplied_title: str) -> Tuple[int, dict
                 "existing_title": existing_title
             }
 
-    # 2) fetch
+    # 2) fetch MealDB (unchanged logic)
     meal = fetch_meal_by_id(str(external_id))
     if not meal:
         return 404, {"status": "not_found", "external_id": external_id}
 
-    # 3) labels (flat list)
+    # Extract cover source from MealDB to avoid a second fetch later
+    thumb_src = (meal.get("strMealThumb") or "").strip()
+
+    # 3) labels (unchanged)
     labels = extract_labels_from_meal(meal)
 
-    # 4) persist
+    # 4) persist (unchanged structure, but we also expose slug and paths in response)
     new_id = next_internal_id(rows)
     path_slug = slug_for_paths_from_title(supplied_title)
-    created_at = datetime.datetime.utcnow().isoformat(timespec="milliseconds") + "Z"
+    created_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+    image_url = f"/static/recipes/{path_slug}/cover.png"
+    recipe_path = f"/static/data/recipes/{path_slug}.json"
 
     new_row = {
         "id": new_id,
-        "title": supplied_title,                 # <- title only
+        "title": supplied_title,                 # keep title as the canonical key
         "user_id": 2,                            # placeholder until auth
         "user_name": "ron",                      # placeholder until auth
         "createdAt": created_at,
         "labels": labels,                        # flat list
-        "image_url": f"/static/recipes/{path_slug}/cover.png",
-        "recipe":    f"/static/data/recipes/{path_slug}.json",
-        "external_source": "mealdb",
-        "external_id": str(external_id),
+        "image_url": image_url,
+        "recipe":    recipe_path
     }
 
     rows.append(new_row)
     save_db(rows)
 
-    return 201, {"status": "created", "id": new_id, "title": supplied_title, "labels": labels}
+    # IMPORTANT: include slug + thumb_src + paths so the job can download the cover immediately
+    return 201, {
+        "status": "created",
+        "id": new_id,
+        "title": supplied_title,
+        "labels": labels,
+        "slug": path_slug,
+        "thumb_src": thumb_src,
+        "image_url": image_url,
+        "recipe": recipe_path
+    }

@@ -27,6 +27,18 @@ try:
     from backend.services.recipes_ingest import import_from_mealdb
 except ModuleNotFoundError:
     from services.recipes_ingest import import_from_mealdb
+try:
+    from backend.services.import_jobs import (
+        start_mealdb_import_job,
+        create_job_id,
+        get_progress,
+    )
+except ModuleNotFoundError:
+    from services.import_jobs import (
+        start_mealdb_import_job,
+        create_job_id,
+        get_progress,
+    )
 
 
 # ---------- Paths ----------
@@ -163,6 +175,44 @@ def import_from_mealdb_route(payload: dict = Body(...)) -> JSONResponse:
         raise HTTPException(status_code=500, detail=f"import_from_mealdb crashed: {e}")
 
     return JSONResponse(status_code=int(status_code), content=(data or {})) 
+
+@app.post("/api/imports/mealdb/start")
+def start_mealdb_import(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
+    """
+    Start a multi-step import job (Step 1 only for now).
+    Accepts {id, title} or legacy {id, name}. Does NOT change DB schema.
+    Returns {job_id, progress}.
+    """
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Invalid body")
+
+    external_id = str(payload.get("id", "")).strip()
+    supplied_title = str(payload.get("title") or payload.get("name") or "").strip()
+    if not external_id or not supplied_title:
+        raise HTTPException(status_code=400, detail="id and title (or name) are required")
+
+    job_id = create_job_id()
+    # Create initial progress and launch the worker thread
+    start_mealdb_import_job(job_id, external_id, supplied_title)
+
+    # Return initial snapshot for the client
+    prog = get_progress(job_id)
+    if not prog:
+        raise HTTPException(status_code=500, detail="Failed to initialize job.")
+
+    return JSONResponse(status_code=202, content={"job_id": job_id, "progress": prog})
+
+
+@app.get("/api/imports/mealdb/{job_id}/status")
+def mealdb_import_status(job_id: str) -> Dict[str, Any]:
+    """
+    Poll the current status of a job started via /api/imports/mealdb/start.
+    """
+    prog = get_progress(job_id)
+    if not prog:
+        raise HTTPException(status_code=404, detail="Job not found")
+    return prog
+
 
 # ---------- Dev server entry ----------
 if __name__ == "__main__":

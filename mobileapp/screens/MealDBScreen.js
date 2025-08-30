@@ -21,6 +21,7 @@ import { WebView } from "react-native-webview";
 import RandomLoader from "../components/RandomLoader";
 import StatusDialog from "../components/StatusDialog";
 import theme from "../theme";
+import ImportProgressModal from "../components/ImportProgressModal";
 
 // Lightweight fun messaging for a younger audience
 const punch = {
@@ -50,7 +51,8 @@ const { width, height } = Dimensions.get("window");
 // Backend base URL + endpoint (adjust to your environment)
 const API_BASE = "http://192.168.1.149:9000";
 // If your server routes to a different path, change here:
-const IMPORT_ENDPOINT = "/api/recipes/import-from-mealdb";
+// Use the multi-step job endpoint
+const IMPORT_ENDPOINT = "/api/imports/mealdb/start";
 
 // Detect /meal/{id}-{name}-recipe (name may include special characters)
 const MEAL_RE = /^\/meal\/(\d+)-(.+?)-recipe\/?$/i;
@@ -74,6 +76,8 @@ export default function MealDBScreen({ navigation }) {
 
   const [initialLoading, setInitialLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [modalVisible, setModalVisible] = useState(false);     
+  const [progress, setProgress] = useState(null);
 
   // Guard to avoid duplicate prompts on the same navigation burst
   const lastPromptUrlRef = useRef(null);
@@ -109,88 +113,80 @@ export default function MealDBScreen({ navigation }) {
       setSubmitting(true);
 
       try {
+        // 1) start the multi-step job
         const res = await fetch(`${API_BASE}${IMPORT_ENDPOINT}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ id: String(meal.id), name: meal.name }),
         });
 
-        const ct = res.headers?.get?.("content-type") || "";
-        let raw = "";
-        try {
-          raw = await res.text();
-        } catch {}
-        let data = {};
-        if (ct.includes("application/json")) {
-          try {
-            data = JSON.parse(raw);
-          } catch {}
-        }
-        console.log("[MealDB import] status:", res.status, "body:", raw);
+        const data = await res.json().catch(() => ({}));
 
-        // Treat success on 201 OR 2xx with status:'created' / id present
-        const looksCreated =
-          res.status === 201 ||
-          (res.ok &&
-            (data?.status === "created" ||
-              typeof data?.id !== "undefined"));
-
-        if (looksCreated) {
-          setSubmitting(false);
-          setDialog({
-            visible: true,
-            type: "success",
-            title: "Recipe created",
-            message: `${oneOf(punch.success)}\nSaved successfully${
-              data?.id ? " (ID " + data.id + ")" : ""
-            }.`,
-            after: () => navigation.goBack(),
-            secondaryLabel: "Stay on page",
-          });
-          return;
-        }
-
+        // backend returns 202 + { job_id, progress } on start
         if (res.status === 409) {
           setSubmitting(false);
-          setDialog({
+          setModalVisible(false);
+          setProgress(null);
+          setDialog?.({
             visible: true,
-            type: "exists",
+            type: "error",
             title: "Already exists",
-            message: `${oneOf(punch.exists)}\nThis recipe is already in your collection.`,
-            after: () => {
-              if (isRecipePage && canGoBack) webRef.current?.goBack();
-            },
+            message: "This recipe is already in your library.",
           });
           return;
         }
+        if (res.status !== 202 || !data?.job_id) {
+          throw new Error(`Unexpected response: HTTP ${res.status}`);
+        }
 
-        setSubmitting(false);
-        const msg =
-          (data && (data.detail?.message || data.detail)) ||
-          (raw && raw.slice(0, 300)) ||
-          "Failed to create recipe.";
-        setDialog({
-          visible: true,
-          type: "error",
-          title: "Import failed",
-          message: `${oneOf(punch.error)}\nHTTP ${res.status}: ${msg}`,
-          secondaryLabel: "Stay on page",
-        });
+        const jobId = data.job_id;
+        setModalVisible(true);
+        setProgress(data.progress ?? { overall: "running", message: "Starting import…", steps: [] });
+
+        // 2) poll the status
+        let done = false;
+        for (let i = 0; i < 180 && !done; i++) {
+          await new Promise((r) => setTimeout(r, 1000));
+          const stRes = await fetch(`${API_BASE}/api/imports/mealdb/${jobId}/status`);
+          const st = await stRes.json();
+          setProgress(st);
+
+          if (st?.overall === "success") {
+            done = true;
+            setSubmitting(false);
+            // keep modal open to show final buttons inside
+          } else if (st?.overall === "failed") {
+            done = true;
+            setSubmitting(false);
+          }
+        }
+
+        if (!done) {
+          setSubmitting(false);
+          setDialog?.({
+            visible: true,
+            type: "error",
+            title: "Timeout",
+            message: "Import took too long, please try again.",
+          });
+          setModalVisible(false);
+          setProgress(null);
+        }
       } catch (e) {
         setSubmitting(false);
-        setDialog({
+        setModalVisible(false);
+        setProgress(null);
+        setDialog?.({
           visible: true,
           type: "error",
           title: "Network error",
-          message: `${oneOf(punch.error)}\n${
-            e?.message || "Failed to reach the server."
-          }`,
-          secondaryLabel: "Stay on page",
+          message: e?.message || "Failed to reach the server.",
         });
       }
     },
-    [submitting, isRecipePage, canGoBack, navigation]
+    [submitting, navigation]
   );
+
 
   const handleNavChange = useCallback(
     (navState) => {
@@ -242,123 +238,134 @@ export default function MealDBScreen({ navigation }) {
 
   // --- UI ---
   return (
-    <View style={styles.backdrop}>
-      <View style={styles.card}>
-        {/* Header */}
-        <View style={styles.header}>
-          {/* Back: hidden when there's nothing to go back to */}
-          {canGoBack ? (
+  <View style={styles.backdrop}>
+    <View style={styles.card}>
+      {/* Header */}
+      <View style={styles.header}>
+        {/* Back: hidden when there's nothing to go back to */}
+        {canGoBack ? (
+          <Pressable
+            onPress={onPressBack}
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+            accessibilityLabel="Back"
+            hitSlop={10}
+          >
+            <Ionicons name="chevron-back" size={22} color="rgba(0,0,0,0.85)" />
+          </Pressable>
+        ) : (
+          <View style={styles.iconBtnPlaceholder} />
+        )}
+
+        {/* Title */}
+        <Text numberOfLines={1} style={styles.title}>TheMealDB</Text>
+
+        <View style={styles.rightControls}>
+          {/* Create: show only on recipe page; keep it subtle (pill) */}
+          {isRecipePage && currentMeal && !submitting ? (
             <Pressable
-              onPress={onPressBack}
-              style={({ pressed }) => [
-                styles.iconBtn,
-                pressed && styles.iconBtnPressed,
-              ]}
-              accessibilityLabel="Back"
-              hitSlop={10}
+              onPress={() => startProcessing(currentMeal)}
+              style={({ pressed }) => [styles.createPill, pressed && { opacity: 0.85 }]}
+              accessibilityLabel="Create recipe"
             >
               <Ionicons
-                name="chevron-back"
-                size={22}
+                name="create-outline"
+                size={16}
                 color="rgba(0,0,0,0.85)"
+                style={{ marginRight: 6 }}
               />
+              <Text style={styles.createPillText}>Create</Text>
             </Pressable>
-          ) : (
-            <View style={styles.iconBtnPlaceholder} />
-          )}
+          ) : null}
 
-          {/* Title */}
-          <Text numberOfLines={1} style={styles.title}>
-            TheMealDB
-          </Text>
-
-          <View style={styles.rightControls}>
-            {/* Create: show only on recipe page; keep it subtle (pill) */}
-            {isRecipePage && currentMeal && !submitting ? (
-              <Pressable
-                onPress={() => startProcessing(currentMeal)}
-                style={({ pressed }) => [
-                  styles.createPill,
-                  pressed && { opacity: 0.85 },
-                ]}
-                accessibilityLabel="Create recipe"
-              >
-                <Ionicons
-                  name="create-outline"
-                  size={16}
-                  color="rgba(0,0,0,0.85)"
-                  style={{ marginRight: 6 }}
-                />
-                <Text style={styles.createPillText}>Create</Text>
-              </Pressable>
-            ) : null}
-
-            {/* Exit */}
-            <Pressable
-              onPress={onPressExit}
-              style={({ pressed }) => [
-                styles.iconBtn,
-                pressed && styles.iconBtnPressed,
-              ]}
-              accessibilityLabel="Close"
-              hitSlop={10}
-            >
-              <Ionicons name="close" size={20} color="rgba(0,0,0,0.85)" />
-            </Pressable>
-          </View>
+          {/* Exit */}
+          <Pressable
+            onPress={onPressExit}
+            style={({ pressed }) => [styles.iconBtn, pressed && styles.iconBtnPressed]}
+            accessibilityLabel="Close"
+            hitSlop={10}
+          >
+            <Ionicons name="close" size={20} color="rgba(0,0,0,0.85)" />
+          </Pressable>
         </View>
-
-        {/* WebView */}
-        <View
-          style={{
-            flex: 1,
-            borderTopWidth: StyleSheet.hairlineWidth,
-            borderTopColor: theme.colors.border,
-          }}
-        >
-          <WebView
-            ref={webRef}
-            source={{ uri: webUrl }}
-            onNavigationStateChange={handleNavChange}
-            startInLoadingState={false} // we show our own RandomLoader instead
-            onLoadStart={() => {
-              if (!initialLoading) {
-                // you can optionally show per-page loader here
-              }
-            }}
-            onLoadEnd={() => {
-              // no-op; initialLoading handled in nav change
-            }}
-          />
-        </View>
-
-        {/* Overlay loaders */}
-        {initialLoading && (
-          <View style={styles.loaderOverlay}>
-            <RandomLoader />
-          </View>
-        )}
-        {submitting && (
-          <View style={styles.loaderOverlay}>
-            <RandomLoader />
-          </View>
-        )}
       </View>
 
-      {/* Styled status dialog */}
-      <StatusDialog
-        visible={dialog.visible}
-        type={dialog.type}
-        title={dialog.title}
-        message={dialog.message}
-        primaryLabel={dialog.type === "success" ? "🏠 Back to Home" : "OK"}
-        onPrimary={closeDialog}
-        secondaryLabel={dialog.secondaryLabel}
-        onSecondary={() => setDialog((d) => ({ ...d, visible: false }))}
-        onRequestClose={() => setDialog((d) => ({ ...d, visible: false }))}
-      />
+      {/* WebView */}
+      <View
+        style={{
+          flex: 1,
+          borderTopWidth: StyleSheet.hairlineWidth,
+          borderTopColor: theme.colors.border,
+        }}
+      >
+        <WebView
+          ref={webRef}
+          source={{ uri: webUrl }}
+          onNavigationStateChange={handleNavChange}
+          startInLoadingState={false} // we show our own RandomLoader instead
+          onLoadStart={() => {
+            if (!initialLoading) {
+              // optional per-page loader hook
+            }
+          }}
+          onLoadEnd={() => {
+            // no-op; initialLoading handled in nav change
+          }}
+        />
+      </View>
+
+      {/* Overlay loaders */}
+      {initialLoading && (
+        <View style={styles.loaderOverlay}>
+          <RandomLoader />
+        </View>
+      )}
+      {submitting && (
+        <View style={styles.loaderOverlay}>
+          <RandomLoader />
+        </View>
+      )}
     </View>
-  );
+
+    {/* Styled status dialog (legacy) */}
+    <StatusDialog
+      visible={dialog.visible}
+      type={dialog.type}
+      title={dialog.title}
+      message={dialog.message}
+      primaryLabel={dialog.type === "success" ? "🏠 Back to Home" : "OK"}
+      onPrimary={closeDialog}
+      secondaryLabel={dialog.secondaryLabel}
+      onSecondary={() => setDialog((d) => ({ ...d, visible: false }))}
+      onRequestClose={() => setDialog((d) => ({ ...d, visible: false }))}
+    />
+
+    {/* NEW: multi-step Import Progress Modal */}
+    <ImportProgressModal
+      visible={modalVisible}
+      progress={progress}
+      onPrimary={() => {
+        // success primary action
+        setModalVisible(false);
+        setProgress(null);
+        navigation.goBack();
+      }}
+      onSecondary={() => {
+        // success secondary action
+        setModalVisible(false);
+        setProgress(null);
+      }}
+      primaryLabel="Back to Home"
+      secondaryLabel="Stay here"
+      onRequestClose={() => {
+        // allow closing only when not running
+        if (progress?.overall !== "running") {
+          setModalVisible(false);
+          setProgress(null);
+        }
+      }}
+    />
+  </View>
+);
 }
 
 const styles = StyleSheet.create({
