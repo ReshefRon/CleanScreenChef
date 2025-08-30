@@ -1,10 +1,4 @@
 # backend/services/import_jobs.py
-# Orchestrates the multi-step import as an in-memory job.
-# Step 1: add to DB (via recipes_ingest)
-# Step 2: download cover into /static/recipes/<slug>/cover.png
-# Step 3: parse ingredients (service), write /static/data/recipes/<slug>.json with {"ingredients":[...]}
-#         and ensure ingredient icons in /static/ingredients/<ingredient>.png
-
 from __future__ import annotations
 
 import os
@@ -13,6 +7,8 @@ from pathlib import Path
 from typing import Dict, Any
 import shutil
 import requests
+import logging
+import traceback
 
 from .recipes_ingest import (
     import_from_mealdb,
@@ -21,86 +17,143 @@ from .recipes_ingest import (
     fetch_meal_by_id,
 )
 
-# Optional small delay to visualize the modal (set via env; default 0)
+# ------------------------------------------------------------------------------
+# Logging (prints by default, also from background threads)
+# ------------------------------------------------------------------------------
+LOGGER = logging.getLogger("import_jobs")
+if not LOGGER.handlers:
+    # Ensure logs show up when running under uvicorn/threads
+    logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[
+        logging.FileHandler("import_jobs.log", encoding="utf-8")
+    ]
+)
+
+def _dbg(msg: str) -> None:
+    LOGGER.info(f"[IMPORT-JOB] {msg}")
+
+
+# ------------------------------------------------------------------------------
+# Paths (resolve based on this file; avoid cwd surprises)
+# ------------------------------------------------------------------------------
+HERE = Path(__file__).resolve()           # .../backend/services/import_jobs.py
+BACKEND_DIR = HERE.parents[1]             # .../backend
+STATIC_DIR = (BACKEND_DIR / "static").resolve()  # .../backend/static
+
+# Artificial delay (sec) to visualize modal; set via env IMPORT_DEBUG_DELAY_SEC
 DEV_DELAY = int(os.getenv("IMPORT_DEBUG_DELAY_SEC", "0"))
 
-# --- paths ---
-# STATIC_DIR must point to <project-root>/static (NOT to backend/services/static)
-HERE = Path(__file__).resolve()            # .../backend/services/import_jobs.py
-ROOT_DIR = HERE.parents[1]                 # services -> backend -> <project-root>
-STATIC_DIR = (ROOT_DIR / "static").resolve()
+_dbg("module loaded (import_jobs)")
+_dbg(f"BACKEND_DIR={BACKEND_DIR}")
+_dbg(f"STATIC_DIR={STATIC_DIR}")
 
+
+# ------------------------------------------------------------------------------
+# Progress model helpers
+# ------------------------------------------------------------------------------
 def _new_progress(title: str) -> Dict[str, Any]:
+    """
+    Structure returned to the client and polled by the UI.
+    steps[].status ∈ { pending | running | success | failed }
+    overall ∈ { running | success | failed }
+    """
     return {
         "jobId": "",
         "overall": "running",
         "currentStepIndex": 0,
-        "message": "Adding to library…",
+        "message": "Starting import…",
         "title": title,
         "createdId": None,
         "steps": [
-            {"key": "add_to_db",        "label": "Add to library",      "status": "pending"},
-            {"key": "download_cover",   "label": "Download cover",       "status": "pending"},
-            {"key": "parse_ingredients","label": "Parse ingredients",    "status": "pending"},
+            {"key": "add_to_db",         "label": "Add to library",                      "status": "pending"},
+            {"key": "download_cover",    "label": "Download cover image",                "status": "pending"},
+            {"key": "parse_ingredients", "label": "Parse ingredients list from API",     "status": "pending"},
+            {"key": "parse_directions",  "label": "Parse instructions from API",         "status": "pending"},
         ],
         "error": None,
     }
 
+
 _JOBS: Dict[str, Dict[str, Any]] = {}
 _LOCK = threading.Lock()
+
 
 def get_progress(job_id: str) -> Dict[str, Any] | None:
     with _LOCK:
         return _JOBS.get(job_id)
 
+
 def _set_progress(job_id: str, progress: Dict[str, Any]) -> None:
     with _LOCK:
         _JOBS[job_id] = progress
 
+
+# ------------------------------------------------------------------------------
+# Cleanup helpers
+# ------------------------------------------------------------------------------
 def _cleanup_index_row(row_id: int) -> None:
-    """
-    Best-effort rollback: remove the row from recipes_db.json if it exists.
-    """
+    """Best-effort remove a row from recipes_db.json by id (used on failures)."""
     rows = load_db()
     new_rows = [r for r in rows if int(r.get("id", -1)) != int(row_id)]
     if len(new_rows) != len(rows):
         save_db(new_rows)
+        _dbg(f"Cleanup: removed row id={row_id} from recipes_db.json")
+
 
 def _safe_delete(path: Path) -> None:
-    """
-    Delete a file or directory recursively, ignore if missing.
-    """
+    """Best-effort delete file/dir, without raising to the caller."""
     try:
         if path.is_dir():
             shutil.rmtree(path, ignore_errors=True)
         elif path.exists():
             path.unlink(missing_ok=True)
-    except Exception:
-        # ignore best-effort cleanup errors
-        pass
+    except Exception as ce:
+        _dbg(f"_safe_delete: failed to delete {path}: {ce!r}")
 
+
+# ------------------------------------------------------------------------------
+# Job runner (4 steps)
+# ------------------------------------------------------------------------------
 def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
     """
-    Launch the job in a background thread and update in-memory progress for polling.
+    Spawn a background thread that:
+      1) Adds the recipe row to DB (via import_from_mealdb)
+      2) Downloads cover image from TheMealDB into /static/recipes/<slug>/cover.png
+      3) Parses ingredients -> writes /static/data/recipes/<slug>.json + ensures ingredient icons
+      4) Parses directions (instructions) -> updates the same recipe JSON with "directions"
     """
+    _dbg(f"start_mealdb_import_job: job_id={job_id} external_id={external_id!r} title={title!r}")
+
     progress = _new_progress(title)
     progress["jobId"] = job_id
     _set_progress(job_id, progress)
 
     def _run():
+        _dbg("thread started")
         import time
-        created_row_id = None
-        recipe_dir_for_cover: Path | None = None
+
+        created_row_id: int | None = None
+        recipe_dir_for_cover: Path | None = None  # used for cleanup on failures
 
         try:
-            # --- Step 1: Add to DB ---
+            # ------------------------------------------------------------------
+            # Step 1: Add to DB
+            # ------------------------------------------------------------------
+            progress["currentStepIndex"] = 0
             progress["steps"][0]["status"] = "running"
-            progress["message"] = "Adding to library…"
+            progress["message"] = "Adding recipe to your cookbook…"
             _set_progress(job_id, progress)
-            if DEV_DELAY: time.sleep(DEV_DELAY)
+            _dbg("STEP1: Adding to library…")
+            if DEV_DELAY:
+                time.sleep(DEV_DELAY)
 
+            _dbg(f"STATIC_DIR = {STATIC_DIR}")
             status_code, payload = import_from_mealdb(external_id, title)
+            _dbg(f"import_from_mealdb returned status={status_code}, payload keys={list(payload.keys())}")
 
+            # Handle known statuses
             if int(status_code) == 409:
                 progress["steps"][0]["status"] = "failed"
                 progress["overall"] = "failed"
@@ -108,6 +161,7 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
                 progress["error"] = "A recipe with this title already exists."
                 _set_progress(job_id, progress)
                 return
+
             if int(status_code) == 404:
                 progress["steps"][0]["status"] = "failed"
                 progress["overall"] = "failed"
@@ -115,6 +169,7 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
                 progress["error"] = "MealDB lookup failed."
                 _set_progress(job_id, progress)
                 return
+
             if int(status_code) != 201:
                 progress["steps"][0]["status"] = "failed"
                 progress["overall"] = "failed"
@@ -123,45 +178,51 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
                 _set_progress(job_id, progress)
                 return
 
-            # Determine created row id
+            # Retrieve created row id
             created_row_id = payload.get("id")
             if created_row_id is None:
-                # fallback: find row by title (largest id)
+                # Fallback: find max id row with matching title
                 rows_now = load_db()
-                matches = [r for r in rows_now if str(r.get("title","")).strip() == str(title).strip()]
+                matches = [r for r in rows_now if str(r.get("title", "")).strip() == str(title).strip()]
                 if not matches:
                     raise RuntimeError("Created row not found (no id in payload).")
                 created_row_id = max(int(r.get("id", -1)) for r in matches if r.get("id") is not None)
-            created_row_id = int(created_row_id)
 
+            created_row_id = int(created_row_id)
             progress["createdId"] = created_row_id
             progress["steps"][0]["status"] = "success"
-            progress["currentStepIndex"] = 1
             _set_progress(job_id, progress)
 
-            # Locate the created row for image_url / recipe path
+            # Read the row from DB to get slug-based paths
             rows = load_db()
             the_row = next((r for r in rows if int(r.get("id", -1)) == created_row_id), None)
             if not the_row:
                 raise RuntimeError("Created row not found in index after import.")
 
+            # ------------------------------------------------------------------
+            # Step 2: Download cover image
+            # ------------------------------------------------------------------
+            progress["currentStepIndex"] = 1
+            progress["steps"][1]["status"] = "running"
+            progress["message"] = "Fetching a tasty cover photo…"
+            _set_progress(job_id, progress)
+            _dbg("STEP2: Downloading cover image…")
+            if DEV_DELAY:
+                time.sleep(DEV_DELAY)
+
             image_url = the_row.get("image_url")  # "/static/recipes/<slug>/cover.png"
             if not isinstance(image_url, str) or not image_url.startswith("/static/"):
                 raise RuntimeError(f"image_url missing/invalid in created row: {image_url!r}")
 
-            rel_cover = image_url[len("/static/"):]  # "recipes/<slug>/cover.png"
-            dst_file = (STATIC_DIR / rel_cover).resolve()
+            rel = image_url[len("/static/"):]  # e.g. "recipes/slug/cover.png"
+            dst_file = (STATIC_DIR / rel).resolve()
             recipe_dir_for_cover = dst_file.parent
             recipe_dir_for_cover.mkdir(parents=True, exist_ok=True)
 
-            # --- Step 2: Download cover ---
-            progress["steps"][1]["status"] = "running"
-            progress["message"] = "Downloading cover…"
-            _set_progress(job_id, progress)
-            if DEV_DELAY: time.sleep(DEV_DELAY)
-
+            # Fetch meal payload and download thumb
             meal = fetch_meal_by_id(str(external_id))
             thumb_src = (meal.get("strMealThumb") or "").strip() if meal else ""
+            _dbg(f"cover thumb_src = {thumb_src}")
             if not thumb_src:
                 raise RuntimeError("TheMealDB did not provide a cover image (strMealThumb).")
 
@@ -169,16 +230,21 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
             r.raise_for_status()
             with dst_file.open("wb") as f:
                 f.write(r.content)
+            _dbg(f"Wrote cover to {dst_file}")
 
             progress["steps"][1]["status"] = "success"
-            progress["currentStepIndex"] = 2
             _set_progress(job_id, progress)
 
-            # --- Step 3: Parse ingredients (service) ---
+            # ------------------------------------------------------------------
+            # Step 3: Parse ingredients (service)
+            # ------------------------------------------------------------------
+            progress["currentStepIndex"] = 2
             progress["steps"][2]["status"] = "running"
-            progress["message"] = "Parsing ingredients…"
+            progress["message"] = "Collecting and polishing ingredient list…"
             _set_progress(job_id, progress)
-            if DEV_DELAY: time.sleep(DEV_DELAY)
+            _dbg("STEP3: Parsing ingredients…")
+            if DEV_DELAY:
+                time.sleep(DEV_DELAY)
 
             from .ingredients_service import (
                 parse_ingredients_from_meal,
@@ -186,49 +252,123 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
                 ensure_ingredient_icons,
             )
 
-            meal_full = fetch_meal_by_id(str(external_id))
-            if not meal_full:
+            if not meal:
+                # In case we didn't fetch above for some reason
+                meal = fetch_meal_by_id(str(external_id))
+            if not meal:
                 raise RuntimeError("MealDB lookup failed while parsing ingredients.")
 
-            ingredients_list = parse_ingredients_from_meal(meal_full)
+            ingredients_list = parse_ingredients_from_meal(meal)
 
             recipe_path_rel = the_row.get("recipe")  # "/static/data/recipes/<slug>.json"
-            recipe_json_file = write_ingredients_json(STATIC_DIR, recipe_path_rel, ingredients_list)
+            if not isinstance(recipe_path_rel, str) or not recipe_path_rel.startswith("/static/"):
+                raise RuntimeError(f"recipe path missing/invalid in row: {recipe_path_rel!r}")
 
-            meal_thumb = (meal_full.get("strMealThumb") or "").strip()
+            write_ingredients_json(STATIC_DIR, recipe_path_rel, ingredients_list)
+
+            meal_thumb = (meal.get("strMealThumb") or "").strip()
             ensure_ingredient_icons(STATIC_DIR, ingredients_list, meal_thumb)
 
             progress["steps"][2]["status"] = "success"
+            _set_progress(job_id, progress)
+
+            # ------------------------------------------------------------------
+            # Step 4: Parse directions (instructions)
+            # ------------------------------------------------------------------
+            progress["currentStepIndex"] = 3
+            progress["steps"][3]["status"] = "running"
+            progress["message"] = "Breaking down instructions into step-by-step actions…"
+            _set_progress(job_id, progress)
+            _dbg("STEP4: Parsing instructions from API…")
+            if DEV_DELAY:
+                time.sleep(DEV_DELAY)
+
+            from .directions_service import (
+                build_directions_steps,
+                write_directions_json,
+            )
+
+            _dbg("STEP4: starting directions parse")
+            _dbg(f"STEP4: recipe_path_rel={recipe_path_rel!r}")
+            try:
+                slug = recipe_path_rel.rsplit("/", 1)[-1].removesuffix(".json")
+            except Exception as se:
+                _dbg(f"STEP4: failed to derive slug from {recipe_path_rel!r}: {se!r}")
+                raise
+            _dbg(f"STEP4: slug={slug}")
+
+            meal_instructions = (meal.get("strInstructions") or "").strip()
+            _dbg(f"STEP4: instructions_len={len(meal_instructions)}")
+            if not meal_instructions:
+                _dbg("STEP4: instructions are empty/missing!")
+                raise RuntimeError("Missing strInstructions in MealDB payload.")
+
+            _dbg(f"STEP4: ingredients_count={len(ingredients_list) if ingredients_list else 0}")
+            if ingredients_list:
+                _dbg(f"STEP4: first_ingredient={ingredients_list[0]!r}")
+
+            directions_steps = build_directions_steps(meal_instructions, ingredients_list, slug)
+            _dbg(f"STEP4: built {len(directions_steps)} steps")
+            if directions_steps:
+                preview = ", ".join(f"[{i+1}] {s.get('text','')[:40]}" for i, s in enumerate(directions_steps[:3]))
+                _dbg(f"STEP4: steps preview: {preview}")
+
+            _dbg(f"STEP4: writing directions to recipe JSON: {recipe_path_rel}")
+            write_directions_json(STATIC_DIR, recipe_path_rel, directions_steps)
+            _dbg("STEP4: directions written successfully")
+
+            # success!
+            progress["steps"][3]["status"] = "success"
             progress["overall"] = "success"
             progress["message"] = "All done! 🥳"
             _set_progress(job_id, progress)
             return
 
         except Exception as e:
+            # mark overall failure
             progress["overall"] = "failed"
             progress["message"] = "Import failed. Cleaning up…"
             progress["error"] = str(e)
+            _dbg(f"ERROR: {e!r}")
+            _dbg("TRACEBACK:\n" + traceback.format_exc())
 
-            # best-effort cleanup
+            # cleanup best-effort
             if created_row_id is not None:
                 _cleanup_index_row(created_row_id)
+
             if recipe_dir_for_cover is not None:
+                _dbg(f"Cleanup: removing recipe dir {recipe_dir_for_cover}")
                 _safe_delete(recipe_dir_for_cover)
 
-            # flag the failing step
-            ci = int(progress.get("currentStepIndex", 0))
-            if ci == 0:
-                progress["steps"][0]["status"] = "failed"
-            elif ci == 1:
-                progress["steps"][1]["status"] = "failed"
-            else:
-                progress["steps"][2]["status"] = "failed"
+            # also remove the recipe JSON file (always at static/data/recipes/{slug}.json)
+            try:
+                if 'slug' in locals() and slug:
+                    json_file = STATIC_DIR / "data" / "recipes" / f"{slug}.json"
+                    _dbg(f"Cleanup: deleting {json_file} (exists={json_file.exists()})")
+                    _safe_delete(json_file)
+                else:
+                    _dbg("Cleanup: no slug available, skipping JSON delete")
+            except Exception as ce:
+                _dbg(f"Cleanup (json) failed: {ce!r}")
+
+            # flag the failing step based on currentStepIndex
+            try:
+                failing_idx = int(progress.get("currentStepIndex", 0))
+                if failing_idx < 0:
+                    failing_idx = 0
+                if failing_idx >= len(progress["steps"]):
+                    failing_idx = len(progress["steps"]) - 1
+                progress["steps"][failing_idx]["status"] = "failed"
+            except Exception:
+                if progress["steps"]:
+                    progress["steps"][-1]["status"] = "failed"
 
             _set_progress(job_id, progress)
             return
 
     t = threading.Thread(target=_run, name=f"mealdb-import-{job_id}", daemon=True)
     t.start()
+
 
 def create_job_id() -> str:
     import time, random
