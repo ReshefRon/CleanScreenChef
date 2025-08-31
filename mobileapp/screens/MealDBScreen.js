@@ -43,7 +43,7 @@ function prettyName(slug) {
   }
 }
 
-export default function MealDBScreen({ navigation }) {
+export default function MealDBScreen({ navigation, route }) {
   const webRef = useRef(null);
 
   // Allows exactly one approved navigation after pressing "No"
@@ -97,6 +97,7 @@ const [confirmNav, setConfirmNav] = useState({
   const startProcessing = useCallback(
     async (meal) => {
       if (!meal?.id || !meal?.name) return;
+      const settings = route?.params?.settings || {};
       if (submitting) return;
       setSubmitting(true);
 
@@ -105,7 +106,16 @@ const [confirmNav, setConfirmNav] = useState({
         const res = await fetch(`${API_BASE}${IMPORT_ENDPOINT}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: String(meal.id), name: meal.name }),
+          body: JSON.stringify({
+            id: String(meal.id),
+            name: meal.name,
+            // Use Settings passed from Home; keep safe fallbacks
+            audio: {
+              enabled: settings?.audio?.enabled ?? true,
+              voiceId: settings?.audio?.voice ?? "female_1",
+              volume: settings?.audio?.volume ?? 0.8,
+            },
+          }),
         });
 
         if (res.status === 409) {

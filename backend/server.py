@@ -166,11 +166,13 @@ def import_from_mealdb_route(payload: dict = Body(...)) -> JSONResponse:
     # NEW: map legacy 'name' to 'title'
     supplied_title = str(payload.get("title") or payload.get("name") or "").strip()
 
+    audio_opts = payload.get("audio") or {}
+
     if not external_id or not supplied_title:
         raise HTTPException(status_code=400, detail="id and title (or name) are required")
 
     try:
-        status_code, data = import_from_mealdb(external_id, supplied_title)
+        status_code, data = import_from_mealdb(external_id, supplied_title,audio_opts)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"import_from_mealdb crashed: {e}")
 
@@ -188,12 +190,13 @@ def start_mealdb_import(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
 
     external_id = str(payload.get("id", "")).strip()
     supplied_title = str(payload.get("title") or payload.get("name") or "").strip()
+    audio_opts = payload.get("audio") or {}
     if not external_id or not supplied_title:
         raise HTTPException(status_code=400, detail="id and title (or name) are required")
 
     job_id = create_job_id()
     # Create initial progress and launch the worker thread
-    start_mealdb_import_job(job_id, external_id, supplied_title)
+    start_mealdb_import_job(job_id, external_id, supplied_title, audio_opts)
 
     # Return initial snapshot for the client
     prog = get_progress(job_id)

@@ -79,7 +79,7 @@ export default function HomeScreen({ navigation }) {
 
             <PrimaryButton
               label="Upload from MealDB"
-              onPress={() => navigation.navigate("MealDB")}
+              onPress={() => navigation.navigate("MealDB", { settings })}
             />
 
             <PrimaryButton

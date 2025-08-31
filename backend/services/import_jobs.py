@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 import threading
 from pathlib import Path
 from typing import Dict, Any
@@ -41,6 +42,65 @@ def _dbg(msg: str) -> None:
 HERE = Path(__file__).resolve()           # .../backend/services/import_jobs.py
 BACKEND_DIR = HERE.parents[1]             # .../backend
 STATIC_DIR = (BACKEND_DIR / "static").resolve()  # .../backend/static
+CONFIG_DIR = (BACKEND_DIR / "config").resolve()
+VOICES_CFG = CONFIG_DIR / "edge_tts_voices.json"
+
+def _resolve_voice_label(voice_id: str) -> str:
+    """
+    Returns a friendly label (e.g., 'Jenny (Female, en-US)') for the chosen voice id.
+    Falls back to the raw id if not found.
+    """
+    try:
+        cfg = json.loads(VOICES_CFG.read_text(encoding="utf-8"))
+        for v in cfg.get("voices", []):
+            if v.get("id") == voice_id:
+                return v.get("label") or voice_id
+    except Exception:
+        pass
+    return voice_id
+
+# Helper: inject generated audio URLs back into the recipe JSON (by step id)
+def _inject_audio_urls(static_dir: Path, slug: str, urls: list[str]) -> None:
+    """
+    Locate /static/data/recipes/{slug}.json and attach 'audio' field to steps
+    matching their step_{id}.mp3 files.
+    """
+    jp = static_dir / "data" / "recipes" / f"{slug}.json"
+    if not jp.exists():
+        return
+    try:
+        data = json.loads(jp.read_text(encoding="utf-8"))
+    except Exception:
+        return
+
+    # Build map { step_id -> url }
+    id_to_url = {}
+    for u in urls or []:
+        name = (u.rsplit("/", 1)[-1]).lower()  # "step_3.mp3"
+        if name.startswith("step_") and name.endswith(".mp3"):
+            try:
+                sid = int(name[5:-4])
+                id_to_url[sid] = u
+            except Exception:
+                pass
+
+    def attach(list_obj):
+        if not isinstance(list_obj, list):
+            return list_obj
+        for item in list_obj:
+            if isinstance(item, dict):
+                sid = item.get("id") or item.get("step_id") or item.get("index")
+                if sid is not None and int(sid) in id_to_url:
+                    item["audio"] = id_to_url[int(sid)]
+        return list_obj
+
+    # Prefer directions/steps/instructions, fallback to ingredients
+    for key in ("directions", "steps", "instructions", "ingredients"):
+        if data.get(key):
+            data[key] = attach(data[key])
+            break
+
+    jp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
 # Artificial delay (sec) to visualize modal; set via env IMPORT_DEBUG_DELAY_SEC
 DEV_DELAY = int(os.getenv("IMPORT_DEBUG_DELAY_SEC", "0"))
@@ -66,11 +126,13 @@ def _new_progress(title: str) -> Dict[str, Any]:
         "message": "Starting import…",
         "title": title,
         "createdId": None,
+        "user_options": {},  # will include {"audio": {...}} if provided
         "steps": [
             {"key": "add_to_db",         "label": "Add to library",                      "status": "pending"},
             {"key": "download_cover",    "label": "Download cover image",                "status": "pending"},
             {"key": "parse_ingredients", "label": "Parse ingredients list from API",     "status": "pending"},
             {"key": "parse_directions",  "label": "Parse instructions from API",         "status": "pending"},
+            {"key": "generate_tts",      "label": "Generate steps audio (TTS)",          "status": "pending"},
         ],
         "error": None,
     }
@@ -114,20 +176,33 @@ def _safe_delete(path: Path) -> None:
 
 
 # ------------------------------------------------------------------------------
-# Job runner (4 steps)
+# Job runner (5  steps)
 # ------------------------------------------------------------------------------
-def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
+def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opts: dict | None = None) -> None:
     """
     Spawn a background thread that:
       1) Adds the recipe row to DB (via import_from_mealdb)
       2) Downloads cover image from TheMealDB into /static/recipes/<slug>/cover.png
       3) Parses ingredients -> writes /static/data/recipes/<slug>.json + ensures ingredient icons
       4) Parses directions (instructions) -> updates the same recipe JSON with "directions"
+      5) (next step) Generate steps audio using Edge TTS
     """
     _dbg(f"start_mealdb_import_job: job_id={job_id} external_id={external_id!r} title={title!r}")
 
     progress = _new_progress(title)
     progress["jobId"] = job_id
+    # persist user audio options for later step (voiceId, enabled, volume, ...)
+    progress["user_options"] = {"audio": (audio_opts or {})}
+
+    # Prepare step 5 label with the chosen voice friendly name
+    try:
+        voice_id = progress["user_options"].get("audio", {}).get("voiceId") or "female_1"
+        voice_label = _resolve_voice_label(voice_id)
+        # step index 4 == the 5th step we added in _new_progress
+        progress["steps"][4]["label"] = f"Generate steps audio (voice: {voice_label})"
+    except Exception:
+        # keep default label on any error
+        pass
     _set_progress(job_id, progress)
 
     def _run():
@@ -317,8 +392,51 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str) -> None:
             write_directions_json(STATIC_DIR, recipe_path_rel, directions_steps)
             _dbg("STEP4: directions written successfully")
 
-            # success!
+            # Step 4 succeeded
             progress["steps"][3]["status"] = "success"
+            _set_progress(job_id, progress)
+
+            # -------------------------------------------------------------
+            # Step 5: Generate audio (TTS) for each step using EdgeTTS
+            # -------------------------------------------------------------
+            progress["currentStepIndex"] = 4
+            progress["steps"][4]["status"] = "running"
+            progress["message"] = "Voicing your step-by-step instructions…"
+            _set_progress(job_id, progress)
+            _dbg("STEP5: Generating TTS audio…")
+            if DEV_DELAY:
+                time.sleep(DEV_DELAY)
+
+            # Use chosen voiceId (default: female_1 if not provided)
+            voice_id = (progress.get("user_options") or {}).get("audio", {}).get("voiceId") or "female_1"
+            _dbg(f"STEP5: voice_id={voice_id}")
+
+            # Derive slug if missing
+            if not slug:
+                try:
+                    slug = recipe_path_rel.rsplit("/", 1)[-1].removesuffix(".json")
+                except Exception as se:
+                    _dbg(f"STEP5: failed to derive slug: {se!r}")
+                    raise
+
+            # Import EdgeTTSService (always generate audio; playback permissions handled in frontend)
+            try:
+                from .edge_tts_service import EdgeTTSService  # same package: backend/services/
+            except Exception as imp_e:
+                _dbg(f"STEP5: failed to import EdgeTTSService: {imp_e!r}")
+                raise
+
+            # Run TTS generation
+            tts = EdgeTTSService()
+            res = tts.generate_for_recipe(voice_id=voice_id, recipe_name=slug)
+            urls = res.get("urls") or []
+            _dbg(f"STEP5: generated {len(urls)} audio files")
+
+            # Inject audio URLs back into recipe JSON
+            _inject_audio_urls(STATIC_DIR, slug, urls)
+
+            # Step 5 success → overall success
+            progress["steps"][4]["status"] = "success"
             progress["overall"] = "success"
             progress["message"] = "All done! 🥳"
             _set_progress(job_id, progress)
