@@ -133,6 +133,7 @@ def _new_progress(title: str) -> Dict[str, Any]:
             {"key": "parse_ingredients", "label": "Parse ingredients list from API",     "status": "pending"},
             {"key": "parse_directions",  "label": "Parse instructions from API",         "status": "pending"},
             {"key": "generate_tts",      "label": "Generate steps audio (TTS)",          "status": "pending"},
+            {"key": "generate_images",   "label": "Generate steps images",                "status": "pending"},
         ],
         "error": None,
     }
@@ -435,13 +436,48 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opt
             # Inject audio URLs back into recipe JSON
             _inject_audio_urls(STATIC_DIR, slug, urls)
 
-            # Step 5 success → overall success
+            # Step 5 success (do NOT finish overall yet; proceed to step 6)
             progress["steps"][4]["status"] = "success"
+            _set_progress(job_id, progress)
+            
+            # -------------------------------------------------------------
+            # Step 6: Generate step images (rate-limited, with per-image updates)
+            # -------------------------------------------------------------
+            progress["currentStepIndex"] = 5
+            progress["steps"][5]["status"] = "running"
+            progress["message"] = "Generating step images… 0/? This step may take a bit longer due to API limits — please be patient!"
+            _set_progress(job_id, progress)
+            _dbg("STEP6: Generating step images…")
+            if DEV_DELAY:
+                time.sleep(DEV_DELAY)
+
+            # Import here to avoid any circular import concerns
+            from .steps_image_service import generate_for_recipe as generate_step_images
+
+            # Progress callback → updates banner with X/Y in real time
+            def _on_progress(done: int, total: int) -> None:
+                progress["message"] = f"Generating step images… {done}/{total}. This step may take a bit longer due to API limits — please be patient!"
+                _set_progress(job_id, progress)
+
+            # Always generate images; JSON already points to final paths
+            img_res = generate_step_images(
+                slug,
+                skip_existing=True,       # do not regenerate existing PNGs
+                max_per_minute=5,         # API limit
+                # Fail the whole stage if any single image fails twice:
+                max_attempts=2,
+                fail_fast_on_error=True,
+                progress_cb=_on_progress, # live progress updates
+            )
+            _dbg(f"STEP6: images done={img_res.get('done')} / total={img_res.get('total')}, failed={img_res.get('failed')}")
+
+            # Step 6 success → overall success
+            progress["steps"][5]["status"] = "success"
             progress["overall"] = "success"
             progress["message"] = "All done! 🥳"
             _set_progress(job_id, progress)
             return
-
+        
         except Exception as e:
             # mark overall failure
             progress["overall"] = "failed"

@@ -105,6 +105,13 @@ export default function ImportProgressModal({
             </Text>
           </View>
 
+          {/* Live progress subtext (e.g., X/Y, rate-limit notice) */}
+          {overall === "running" && typeof progress?.message === "string" && !!progress.message ? (
+            <Text style={styles.bannerSub} numberOfLines={2} allowFontScaling={false} maxFontSizeMultiplier={1.0}>
+              {progress.message}
+            </Text>
+          ) : null}
+
           <ScrollView
             style={[styles.stepsList, { maxHeight: Math.min(height * 0.35, 280) }]}  
             contentContainerStyle={{ paddingVertical: 4 }}
@@ -198,6 +205,7 @@ const styles = StyleSheet.create({
     textAlign: "center",
     letterSpacing: 0.2,
   },
+  bannerSub: { fontSize: 12, color: "#6b7280", textAlign: "center", marginTop: 6 },
   bannerError: { color: "#991B1B" },
   bannerSuccess: { color: "#059669" },
   stepsList: {},

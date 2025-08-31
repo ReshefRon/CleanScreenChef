@@ -44,12 +44,10 @@ def ingredient_prompt(ingredient_name: str, display_name: str | None = None) -> 
 
 
 GENERATE_ACTION_IMAGE = """Instructional cooking illustration (single step): {ACTION_TEXT}.
-Objects: {OBJECTS_NEEDED}.
 Style: clean monochrome line-art, consistent line weight, no shading.
 View: three-quarter top-down, centered composition.
 Background: isolated on transparent background (PNG alpha), no ground plane.
 Canvas: square 1024×1024, crisp edges, minimal detail.
-{CLOCK_LINE}
 NEGATIVE PROMPT: background, gradient, shadow, reflections, hands, people, table, extra utensils (except the clock if required), brand logos, numbers (except the time label on the clock), multiple scenes, photorealism.
 """
 
