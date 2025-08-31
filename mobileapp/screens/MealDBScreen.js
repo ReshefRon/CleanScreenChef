@@ -4,7 +4,7 @@
 // - Header: Back (webview goBack; hidden on first page), Create (only on recipe page), Exit (close modal).
 // - On entering a recipe page: prompt "Create recipe?"; if "No", you can still tap Create later.
 // - Uses RandomLoader during initial load and while submitting to backend.
-// - Success/exists/error are shown with a styled StatusDialog instead of system alerts.
+// - Success/exists/error now appear in ImportProgressModal's banner (no separate error dialog).
 
 import React, { useCallback, useRef, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
@@ -67,6 +67,7 @@ const [confirmNav, setConfirmNav] = useState({
   const [submitting, setSubmitting] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);     
   const [progress, setProgress] = useState(null);
+  const [bannerCode, setBannerCode] = useState(null); // null | 'running' | 'success' | 'exists409' | 'timeout' | 'network' | 'generic'
 
   const onPressBack = useCallback(() => {
     if (canGoBack) webRef.current?.goBack();
@@ -77,13 +78,6 @@ const [confirmNav, setConfirmNav] = useState({
     navigation.goBack();
   }, [navigation]);
 
-  const [dialog, setDialog] = useState({
-    visible: false,
-    type: "success",
-    title: "",
-    message: "",
-    after: null,
-  });
 
   useFocusEffect(
     useCallback(() => {
@@ -100,12 +94,6 @@ const [confirmNav, setConfirmNav] = useState({
   );
 
 
-  const closeDialog = React.useCallback(() => {
-    const next = dialog.after;
-    setDialog((d) => ({ ...d, visible: false, after: null }));
-    if (next) next();
-  }, [dialog.after]);
-
   const startProcessing = useCallback(
     async (meal) => {
       if (!meal?.id || !meal?.name) return;
@@ -120,26 +108,22 @@ const [confirmNav, setConfirmNav] = useState({
           body: JSON.stringify({ id: String(meal.id), name: meal.name }),
         });
 
-        const data = await res.json().catch(() => ({}));
-
-        // backend returns 202 + { job_id, progress } on start
         if (res.status === 409) {
           setSubmitting(false);
-          setModalVisible(false);
-          setProgress(null);
-          setDialog?.({
-            visible: true,
-            type: "error",
-            title: "Already exists",
-            message: "This recipe is already in your library.",
-          });
+          setBannerCode("exists409");
+          setProgress({ overall: "failed", steps: [] });
+          setModalVisible(true);
           return;
         }
+
+        const data = await res.json().catch(() => ({}));
+        
         if (res.status !== 202 || !data?.job_id) {
           throw new Error(`Unexpected response: HTTP ${res.status}`);
         }
 
         const jobId = data.job_id;
+        setBannerCode(null); // fallback to overall=running
         setModalVisible(true);
         setProgress(data.progress ?? { overall: "running", message: "Starting import…", steps: [] });
 
@@ -154,34 +138,29 @@ const [confirmNav, setConfirmNav] = useState({
           if (st?.overall === "success") {
             done = true;
             setSubmitting(false);
+            setBannerCode("success");
             // keep modal open to show final buttons inside
           } else if (st?.overall === "failed") {
             done = true;
             setSubmitting(false);
+            const isAlreadyExists =
+              st?.status === "already_exists" ||
+              (st?.error && st.error.toLowerCase().includes("already exists"));
+            setBannerCode((prev) => prev ?? (isAlreadyExists ? "exists409" : "generic"));
           }
         }
 
         if (!done) {
           setSubmitting(false);
-          setDialog?.({
-            visible: true,
-            type: "error",
-            title: "Timeout",
-            message: "Import took too long, please try again.",
-          });
-          setModalVisible(false);
-          setProgress(null);
+          setBannerCode("timeout");
+          setProgress({ overall: "failed", steps: [] });
+          setModalVisible(true);
         }
       } catch (e) {
         setSubmitting(false);
-        setModalVisible(false);
-        setProgress(null);
-        setDialog?.({
-          visible: true,
-          type: "error",
-          title: "Network error",
-          message: e?.message || "Failed to reach the server.",
-        });
+        setBannerCode("network");
+        setProgress({ overall: "failed", steps: [] });
+        setModalVisible(true);
       }
     },
     [submitting, navigation]
@@ -334,20 +313,17 @@ const [confirmNav, setConfirmNav] = useState({
     {/* Styled status dialog (legacy) */}
     <StatusDialog
         visible={confirmNav.open}
-        title="Create recipe?"
         message={`Do you want to create the recipe for “${confirmNav.name}”?`}
-        secondaryLabel="Yes"
-        onSecondary={() => {
+        primaryLabel="Yes"
+        onPrimary={() => {
           const { id, name } = confirmNav;
           setConfirmNav({ open: false, id: null, name: "", url: "" });
-          startProcessing({ id, name });
+          startProcessing({ id, name }); // YES = צור מתכון
         }}
-        primaryLabel="No"
-        onPrimary={() => {
-          // approve only this target once
+        secondaryLabel="No"
+        onSecondary={() => {
           allowNextNavRef.current = true;
           approvedUrlRef.current = confirmNav.url;
-
           const target = confirmNav.url;
           setConfirmNav({ open: false, id: null, name: "", url: "" });
           setWebUrl(target);
@@ -363,6 +339,7 @@ const [confirmNav, setConfirmNav] = useState({
     <ImportProgressModal
       visible={modalVisible}
       progress={progress}
+       bannerCode={bannerCode}
       onPrimary={() => {
         // success primary action
         setModalVisible(false);
@@ -381,6 +358,7 @@ const [confirmNav, setConfirmNav] = useState({
         if (progress?.overall !== "running") {
           setModalVisible(false);
           setProgress(null);
+          setBannerCode(null);
         }
       }}
     />

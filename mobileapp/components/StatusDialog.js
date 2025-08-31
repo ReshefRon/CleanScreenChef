@@ -1,18 +1,19 @@
 // components/StatusDialog.js
 import React from "react";
-import { Modal, View, Text, Pressable, StyleSheet, Platform } from "react-native";
+import { Modal, View, Text, Pressable, StyleSheet, Platform, useWindowDimensions } from "react-native";
 import * as Haptics from "expo-haptics";
 import { Ionicons } from "@expo/vector-icons";
 
 const PALETTE = {
   success: { bg: "#ECFDF5", fg: "#065F46", icon: "checkmark-circle" },
   error:   { bg: "#FEF2F2", fg: "#7F1D1D", icon: "close-circle" },
+  warning: { bg: "#FFFBEB", fg: "#65780fff", icon: "alert-circle" },
   exists:  { bg: "#FFFBEB", fg: "#78350F", icon: "alert-circle" },
 };
 
 export default function StatusDialog({
   visible,
-  type = "success", // "success" | "error" | "exists"
+  type = "success", // "success" | "error" | "warning" | "exists"
   title,
   message,
   primaryLabel = "OK",
@@ -22,11 +23,14 @@ export default function StatusDialog({
   onRequestClose = () => {},
   autoHaptics = true,
 }) {
+  const { width } = useWindowDimensions();
+  const cardMaxWidth = Math.min(Math.max((width ?? 0) - 32, 320), 420);
   const theme = PALETTE[type] || PALETTE.success;
 
   const EMOJI = {
     success: "🎉",
     error: "🛑",
+    warning: "⚠️",
     exists: "📝",
   }[type] || "✨";
   const decoratedTitle = `${EMOJI} ${title || ""}`.trim();
@@ -48,26 +52,52 @@ export default function StatusDialog({
       onRequestClose={onRequestClose}
     >
       <View style={styles.backdrop}>
-        <View style={[styles.card, Platform.OS === "ios" ? styles.cardIOS : styles.cardAndroid]}>
+        <View
+          style={[
+            styles.card,
+            Platform.OS === "ios" ? styles.cardIOS : styles.cardAndroid,
+            { maxWidth: cardMaxWidth } 
+          ]}
+        >
           <View style={[styles.iconWrap, { backgroundColor: theme.bg }]}>
             <Ionicons name={theme.icon} size={42} color={theme.fg} />
           </View>
 
-          <Text style={[styles.title, { color: theme.fg }]}>{decoratedTitle}</Text>
-          {!!message && <Text style={styles.message}>{message}</Text>}
+          {!!message && (
+            <Text
+              style={[styles.messageBig, { color: theme.fg }]}
+              numberOfLines={3}
+              adjustsFontSizeToFit
+              minimumFontScale={0.9}
+              allowFontScaling={false}
+              maxFontSizeMultiplier={1.0}
+            >
+              {message}
+            </Text>
+          )}
+          {!!title && (
+            <Text
+              style={styles.subtitle}
+              numberOfLines={2}
+              allowFontScaling={false}
+              maxFontSizeMultiplier={1.0}
+            >
+              {decoratedTitle}
+            </Text>
+          )}
 
           <View style={styles.actions}>
-            {secondaryLabel && onSecondary && (
-              <Pressable onPress={onSecondary} style={[styles.btn, styles.btnGhost]}>
-                <Text style={[styles.btnGhostText]}>{secondaryLabel}</Text>
-              </Pressable>
-            )}
             <Pressable
               onPress={onPrimary}
               style={[styles.btn, styles.btnPrimary]}
             >
               <Text style={styles.btnPrimaryText}>{primaryLabel}</Text>
             </Pressable>
+            {secondaryLabel && onSecondary && (
+              <Pressable onPress={onSecondary} style={[styles.btn, styles.btnGhost]}>
+                <Text style={[styles.btnGhostText, { color: theme.fg }]}>{secondaryLabel}</Text>
+              </Pressable>
+            )}
           </View>
         </View>
       </View>
@@ -85,7 +115,6 @@ const styles = StyleSheet.create({
   },
   card: {
     width: "100%",
-    maxWidth: 420,
     borderRadius: 20,
     backgroundColor: "#fff",
     padding: 20,
@@ -97,11 +126,17 @@ const styles = StyleSheet.create({
     alignItems: "center", justifyContent: "center", alignSelf: "center",
     marginBottom: 12,
   },
-  title: {
-    fontSize: 20, fontWeight: "700", textAlign: "center", marginBottom: 6,
+  messageBig: {
+    fontSize: 18,
+    lineHeight: 24,
+    fontWeight: "800",
+    textAlign: "center",
+    marginBottom: 6,
   },
-  message: {
-    fontSize: 15, lineHeight: 20, color: "#334155", textAlign: "center",
+  subtitle: {
+    fontSize: 14,
+    color: "#475569",
+    textAlign: "center",
     marginBottom: 16,
   },
   actions: {
@@ -112,6 +147,9 @@ const styles = StyleSheet.create({
   },
   btnPrimary: { backgroundColor: "#111827" },
   btnPrimaryText: { color: "white", fontWeight: "700" },
-  btnGhost: { backgroundColor: "transparent" },
-  btnGhostText: { color: "#111827", fontWeight: "600" },
+  btnGhost: {
+  backgroundColor: "#F3F4F6",                
+  borderWidth: StyleSheet.hairlineWidth, borderColor: "#E5E7EB",
+  },
+  btnGhostText: { color: "#111827", fontWeight: "600" }, 
 });

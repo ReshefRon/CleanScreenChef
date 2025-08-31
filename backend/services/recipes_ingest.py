@@ -138,7 +138,7 @@ def import_from_mealdb(external_id: str, supplied_title: str) -> Tuple[int, dict
             return 409, {
                 "status": "already_exists",
                 "existing_id": row.get("id"),
-                "existing_title": existing_title
+                "existing_title": existing_title,
             }
 
     # 2) fetch MealDB (unchanged logic)
