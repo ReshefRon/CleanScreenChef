@@ -94,9 +94,6 @@ export default function SettingsModal({
 
           <View style={styles.rowTitleWrap}>
             <Text style={styles.rowTitle}>Voice</Text>
-            <View style={styles.badge}>
-              <Text style={styles.badgeText}>NEW RECIPES</Text>
-            </View>
           </View>
           <Text style={styles.rowSub}>
             Applies when you create a new recipe. Existing recipes keep their current voice unless regenerated.
@@ -107,12 +104,12 @@ export default function SettingsModal({
             keyExtractor={(i) => i.id}
             renderItem={renderVoiceOption}
             numColumns={2}
-            columnWrapperStyle={{ gap: theme.spacing.md }}
-            contentContainerStyle={{ gap: theme.spacing.md }}
+            columnWrapperStyle={{ gap: theme.spacing.sm }}
+            contentContainerStyle={{ gap: theme.spacing.sm }}
             scrollEnabled={false}
           />
 
-          <View style={{ height: theme.spacing.md }} />
+          <View style={{ height: theme.spacing.sm }} />
 
           <Text style={styles.rowTitle}>
             Volume {Math.round((value?.audio?.volume ?? 0.8) * 100)}%
@@ -220,12 +217,12 @@ const styles = StyleSheet.create({
     padding: theme.spacing.md,
   },
   avatar: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 28,
+    height: 28,
+    borderRadius: 14,
     alignItems: "center",
     justifyContent: "center",
   },
-  avatarGlyph: { fontSize: 20 },
+  avatarGlyph: { fontSize: 18 },
   voiceLabel: { color: theme.colors.text, fontWeight: "600" },
 });
