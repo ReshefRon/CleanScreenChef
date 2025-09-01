@@ -65,7 +65,7 @@ export default function RecipeTile({ item, isFav, onToggleFav, onOpen, base }) {
             />
             {imgLoading && (
               <View style={styles.loaderOverlay}>
-                <RandomLoader size={48} />
+                <RandomLoader/>
               </View>
             )}
           </>

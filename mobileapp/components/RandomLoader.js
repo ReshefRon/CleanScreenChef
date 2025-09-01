@@ -25,7 +25,7 @@ export function getRandomLoaderSource(seed) {
 }
 
 // Centered loader box; `size` is the square side in px
-export default function RandomLoader({ size = 64, style }) {
+export default function RandomLoader({ size = 128, style }) {
   const [src] = React.useState(() => getRandomLoaderSource());
   return (
     <View style={[styles.wrap, { width: size, height: size }, style]}>

@@ -133,7 +133,7 @@ def _new_progress(title: str) -> Dict[str, Any]:
             {"key": "parse_ingredients", "label": "Parse ingredients list from API",     "status": "pending"},
             {"key": "parse_directions",  "label": "Parse instructions from API",         "status": "pending"},
             {"key": "generate_tts",      "label": "Generate steps audio (TTS)",          "status": "pending"},
-            {"key": "generate_images",   "label": "Generate steps images",                "status": "pending"},
+            {"key": "generate_images",   "label": "Generate steps images",                "status": "pending", "done": 0, "total": 0},
         ],
         "error": None,
     }
@@ -445,7 +445,9 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opt
             # -------------------------------------------------------------
             progress["currentStepIndex"] = 5
             progress["steps"][5]["status"] = "running"
-            progress["message"] = "Generating step images… 0/? This step may take a bit longer due to API limits — please be patient!"
+            progress["steps"][5]["done"] = 0
+            progress["steps"][5]["total"] = 0
+            progress["message"] = "Generating step images… This step may take several minutes due to API processing time and rate limits. Please keep this window open."
             _set_progress(job_id, progress)
             _dbg("STEP6: Generating step images…")
             if DEV_DELAY:
@@ -456,7 +458,9 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opt
 
             # Progress callback → updates banner with X/Y in real time
             def _on_progress(done: int, total: int) -> None:
-                progress["message"] = f"Generating step images… {done}/{total}. This step may take a bit longer due to API limits — please be patient!"
+                progress["steps"][5]["done"]  = int(done)
+                progress["steps"][5]["total"] = int(total)
+                progress["message"] = f"Generating step images… {done}/{total} completed."
                 _set_progress(job_id, progress)
 
             # Always generate images; JSON already points to final paths
@@ -471,7 +475,22 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opt
             )
             _dbg(f"STEP6: images done={img_res.get('done')} / total={img_res.get('total')}, failed={img_res.get('failed')}")
 
+            # Log metrics summary (do not expose to client)
+            try:
+                m  = img_res.get("metrics") or {}
+                ms = m.get("summary") or {}
+                _dbg(
+                    "STEP6 metrics: "
+                    f"avg_api_ms={ms.get('avg_api_ms')} p95_api_ms={ms.get('p95_api_ms')} "
+                    f"total_api_ms={ms.get('total_api_ms')} total_pacer_ms={ms.get('total_pacer_ms')} "
+                    f"avg_attempts={ms.get('avg_attempts_per_image')} rate_limit_events={ms.get('rate_limit_events')}"
+                )
+            except Exception as le:
+                _dbg(f"STEP6 metrics logging failed: {le!r}")
+
             # Step 6 success → overall success
+            progress["steps"][5]["done"]  = int(img_res.get("done", 0))
+            progress["steps"][5]["total"] = int(img_res.get("total", 0))
             progress["steps"][5]["status"] = "success"
             progress["overall"] = "success"
             progress["message"] = "All done! 🥳"
@@ -479,14 +498,30 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opt
             return
         
         except Exception as e:
-            # mark overall failure
+        # classify error code
+            try:
+                from .steps_image_service import RateLimitError as _ImgRateLimitError
+            except Exception:
+                class _ImgRateLimitError(Exception):
+                    pass
+            err_code = "generic"
+            if isinstance(e, (requests.exceptions.Timeout, requests.Timeout, TimeoutError)):
+                err_code = "timeout"
+            elif isinstance(e, _ImgRateLimitError):
+                err_code = "rate_limit"
+
+            # mark overall failure and structured error
             progress["overall"] = "failed"
-            progress["message"] = "Import failed. Cleaning up…"
-            progress["error"] = str(e)
-            _dbg(f"ERROR: {e!r}")
+            progress["message"] = "Import failed."
+            progress["error"] = {
+                "code": err_code,
+                "message": "The import process failed.",
+                "detail": str(e),
+            }
+            _dbg(f"ERROR ({err_code}): {e!r}")
             _dbg("TRACEBACK:\n" + traceback.format_exc())
 
-            # cleanup best-effort
+            # cleanup best-effort (server-side, only on real failure here)
             if created_row_id is not None:
                 _cleanup_index_row(created_row_id)
 

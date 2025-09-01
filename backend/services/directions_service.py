@@ -77,7 +77,9 @@ _DEFAULT_SYSTEM = (
     "- Filter out non-actionable fluff (Enjoy!, Bon appétit, 'It’s ready', 'Can be frozen ...')\n"
     "- Drop intro scaffolds (e.g., 'First make the Hollandaise sauce.')\n"
     "- Capitalize first letter; ensure trailing period.\n"
-    "- Attach ingredients on first mention ONLY (consume-once). Map variants and singular/plural; if there is exactly one oil in the whitelist, map generic 'oil' to that specific name.\n"
+    "- Attach ingredients on first mention ONLY (consume-once). Maintain a running set of attached ingredients; once an ingredient is attached, NEVER attach it again in later steps.\n"
+    "- Pronouns or references (it/them/mixture/sauce/fries) do NOT count as a new mention; do not re-attach ingredients for those.\n"
+    "- Map variants and singular/plural; if there is exactly one oil in the whitelist, map generic 'oil' to that specific name.\n"
 )
 
 
@@ -162,6 +164,13 @@ Do NOT include any other top-level keys. Do NOT include any fields besides 'text
 ### INGREDIENT WHITELIST:
 {ing_block}
 
+### INGREDIENT ATTACHMENT POLICY (STRICT):
+- Attach each ingredient ONLY at its FIRST actionable mention in the instructions (consume-once).
+- Maintain a running set of used ingredients; NEVER list the same ingredient again in later steps.
+- Pronouns/references (it/them/mixture/sauce/fries) are NOT new mentions.
+- Do not attach ingredients that never appear in the instructions.
+
+
 ### INSTRUCTIONS (raw):
 {instructions_text}
 """.strip()
@@ -221,6 +230,18 @@ Do NOT include any other top-level keys. Do NOT include any fields besides 'text
         image = f"/static/recipes/{slug}/step_{idx}.png"
         audio = f"/static/recipes/{slug}/step_{idx}.mp3"
         out.append(DirectionStep(id=idx, text=text, ingredients=ing_list, image=image, audio=audio).to_dict())
+        
+    # Enforce consume-once across all steps: keep only the first attachment per ingredient name (case-insensitive).
+    used_lower = set()
+    for step in out:
+        filtered: List[str] = []
+        for name in step.get("ingredients") or []:
+            key = name.strip().lower()
+            if key in used_lower:
+                continue
+            filtered.append(name)
+            used_lower.add(key)
+        step["ingredients"] = filtered
 
     if not out:
         out = [DirectionStep(id=1, text=instructions_text.strip(), ingredients=[], 

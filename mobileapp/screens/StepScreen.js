@@ -125,7 +125,7 @@ export default function StepScreen({ route, navigation }) {
   if (loading) {
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-        <RandomLoader size={96} />
+        <RandomLoader/>
       </View>
     );
   }

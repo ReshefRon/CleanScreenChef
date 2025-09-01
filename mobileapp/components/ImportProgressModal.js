@@ -53,8 +53,15 @@ export default function ImportProgressModal({
 }) {
   const { width, height } = useWindowDimensions();
   const overall = progress?.overall ?? "running";
-
-  const { text: bannerText, icon: bannerIcon } = resolveBanner(bannerCode, overall);
+  // Priority: explicit bannerCode → server error message → progress.message → fallback by overall
+  const baseByOverall = resolveBanner(null, overall);
+  const serverErr =
+    (progress?.error && (progress.error.userMessage || progress.error.message)) || null;
+  const bannerText =
+    (bannerCode && BANNER_TEXTS[bannerCode]) ||
+    serverErr ||
+    (typeof progress?.message === "string" ? progress.message : null) ||
+    baseByOverall.text;
   const steps = progress?.steps ?? [];
 
   const renderStatusIcon = (status) => {
@@ -105,8 +112,8 @@ export default function ImportProgressModal({
             </Text>
           </View>
 
-          {/* Live progress subtext (e.g., X/Y, rate-limit notice) */}
-          {overall === "running" && typeof progress?.message === "string" && !!progress.message ? (
+          {/* Subtext only when not running to avoid duplication with banner */}
+          {overall !== "running" && typeof progress?.message === "string" && !!progress.message ? (
             <Text style={styles.bannerSub} numberOfLines={2} allowFontScaling={false} maxFontSizeMultiplier={1.0}>
               {progress.message}
             </Text>

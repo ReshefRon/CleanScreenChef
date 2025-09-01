@@ -137,34 +137,68 @@ const [confirmNav, setConfirmNav] = useState({
         setModalVisible(true);
         setProgress(data.progress ?? { overall: "running", message: "Starting import…", steps: [] });
 
-        // 2) poll the status
-        let done = false;
-        for (let i = 0; i < 180 && !done; i++) {
+        // 2) poll the status (dynamic window)
+        let finished = false;
+        let ticks = 0;
+        let lastDone = 0;
+        let stagnantTicks = 0;
+        const BASE_CAP_SEC = 300;   // pre-step6
+        const HARD_CAP_SEC = 1500;  // absolute cap ~25m
+        while (!finished) {
           await new Promise((r) => setTimeout(r, 1000));
+          ticks++;
           const stRes = await fetch(`${API_BASE}/api/imports/mealdb/${jobId}/status`);
           const st = await stRes.json();
           setProgress(st);
 
           if (st?.overall === "success") {
-            done = true;
+            finished = true;
             setSubmitting(false);
             setBannerCode("success");
-            // keep modal open to show final buttons inside
           } else if (st?.overall === "failed") {
-            done = true;
+            finished = true;
             setSubmitting(false);
-            const isAlreadyExists =
-              st?.status === "already_exists" ||
-              (st?.error && st.error.toLowerCase().includes("already exists"));
-            setBannerCode((prev) => prev ?? (isAlreadyExists ? "exists409" : "generic"));
+            // map server error code -> banner
+            const code = (st?.error && st.error.code) || null;
+            if (code === "timeout") {
+              setBannerCode("timeout");
+            } else if (code === "rate_limit") {
+              setBannerCode("generic"); // or create a dedicated 'rate_limit' banner if you like
+            } else if (st?.status === "already_exists") {
+              setBannerCode("exists409");
+            } else {
+              setBannerCode("generic");
+            }
+          } else {
+            const steps = Array.isArray(st?.steps) ? st.steps : [];
+            const imgStep = steps.find(s => s?.key === "generate_images");
+            const total = Number.isFinite(imgStep?.total) ? imgStep.total : null;
+            const doneCt = Number.isFinite(imgStep?.done) ? imgStep.done : null;
+            const dynamicCap = total ? Math.min(HARD_CAP_SEC, Math.max(BASE_CAP_SEC, total * 75 + 120)) : BASE_CAP_SEC;
+            const inStep6 = imgStep && imgStep.status === "running";
+            if (inStep6) {
+              if (Number.isFinite(doneCt)) {
+                if (doneCt > lastDone) { lastDone = doneCt; stagnantTicks = 0; } else { stagnantTicks++; }
+              }
+              const hitHardCap = ticks >= HARD_CAP_SEC;
+              const hitDynamicCap = ticks >= dynamicCap && stagnantTicks >= 180; // 3m no movement after cap
+              if (hitHardCap || hitDynamicCap) {
+                finished = true;
+                setSubmitting(false);
+                setBannerCode("timeout");
+                setProgress({ overall: "failed", steps: [] });
+                setModalVisible(true);
+              }
+            } else {
+              if (ticks >= BASE_CAP_SEC) {
+                finished = true;
+                setSubmitting(false);
+                setBannerCode("timeout");
+                setProgress({ overall: "failed", steps: [] });
+                setModalVisible(true);
+              }
+            }
           }
-        }
-
-        if (!done) {
-          setSubmitting(false);
-          setBannerCode("timeout");
-          setProgress({ overall: "failed", steps: [] });
-          setModalVisible(true);
         }
       } catch (e) {
         setSubmitting(false);
@@ -320,9 +354,9 @@ const [confirmNav, setConfirmNav] = useState({
       )}
     </View>
 
-    {/* Styled status dialog (legacy) */}
+    {/* Styled status dialog (legacy) — do not show if multi-step modal is open */}
     <StatusDialog
-        visible={confirmNav.open}
+        visible={confirmNav.open && !modalVisible}
         message={`Do you want to create the recipe for “${confirmNav.name}”?`}
         primaryLabel="Yes"
         onPrimary={() => {

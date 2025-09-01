@@ -339,7 +339,7 @@ export default function RecipesScreen({ navigation }) {
 
       {loading ? (
         <View style={{ alignItems: "center", justifyContent: "center", paddingTop: 24 }}>
-          <RandomLoader size={96} />
+          <RandomLoader />
         </View>
       ) : (
         <FlatList
