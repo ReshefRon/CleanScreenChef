@@ -79,23 +79,12 @@ export default function SettingsModal({
           {/* Audio */}
           <Text style={styles.section}>Audio</Text>
 
-          <View style={styles.row}>
-            <View style={styles.rowText}>
-              <Text style={styles.rowTitle}>Enable audio guidance</Text>
-              <Text style={styles.rowSub}>Reads each step out loud.</Text>
-            </View>
-            <Switch
-              value={!!value?.audio?.enabled}
-              onValueChange={(v) => set("audio.enabled", v)}
-            />
-          </View>
-
           <View style={{ height: theme.spacing.sm }} />
 
           <View style={styles.rowTitleWrap}>
             <Text style={styles.rowTitle}>Voice</Text>
           </View>
-          <Text style={styles.rowSub}>
+          <Text style={[styles.rowSub, styles.voiceSub]}>
             Applies when you create a new recipe. Existing recipes keep their current voice unless regenerated.
           </Text>
 
@@ -206,6 +195,7 @@ const styles = StyleSheet.create({
   rowText: { flex: 1 },
   rowTitle: { color: theme.colors.text, fontSize: 16, fontWeight: "600" },
   rowSub: { color: theme.colors.muted, fontSize: 13, marginTop: 2 },
+  voiceSub: { marginBottom: theme.spacing.sm },
   voiceCard: {
     flex: 1,
     flexDirection: "row",
