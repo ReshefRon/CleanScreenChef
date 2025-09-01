@@ -153,6 +153,8 @@ export default function RecipesScreen({ navigation }) {
   const [pickedLabels, setPickedLabels] = useState(new Set());
   const [activeTab, setActiveTab] = useState("recipes"); // "recipes" | "favorites"
   const [favs, setFavs] = useState(new Set());
+  const [sortMode, setSortMode] = useState("created"); // "created" | "az" | "za"
+  const [showSort, setShowSort] = useState(false);
 
   useEffect(() => {
     let mounted = true;
@@ -199,6 +201,15 @@ export default function RecipesScreen({ navigation }) {
       return true;
     });
   }, [list, query, pickedLabels, activeTab, favs]);
+
+  const sorted = useMemo(() => {
+    if (sortMode === "created") return filtered;
+    const arr = [...filtered];
+    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    arr.sort((a, b) => collator.compare(String(a.title || ""), String(b.title || "")));
+    if (sortMode === "za") arr.reverse();
+    return arr;
+  }, [filtered, sortMode]);
 
   const toggleFav = (id) => {
     const next = new Set(favs);
@@ -303,11 +314,82 @@ export default function RecipesScreen({ navigation }) {
           placeholderTextColor={theme.colors.subtext}
           style={styles.searchInput}
         />
+        <TouchableOpacity
+          onPress={() => setShowSort((v) => !v)}
+          style={styles.sortBtn}
+          accessibilityRole="button"
+          accessibilityLabel="Sort recipes"
+        >
+          <Ionicons name="swap-vertical" size={16} color={theme.colors.text} />
+          <Text style={styles.sortBtnText}>
+            {sortMode === "created" ? "Last" : sortMode === "az" ? "A–Z" : "Z–A"}
+          </Text>
+        </TouchableOpacity>
         {!!(query || pickedLabels.size) && (
           <TouchableOpacity onPress={clearFilters} style={styles.clearBtn}>
             <Ionicons name="close" size={14} color={theme.colors.subtext} />
           </TouchableOpacity>
         )}
+        {showSort && (
+  <View style={styles.sortMenu}>
+    <TouchableOpacity
+      style={styles.sortMenuItem}
+      onPress={() => {
+        setSortMode("created");
+        setShowSort(false);
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        {sortMode === "created" && (
+          <Ionicons name="checkmark" size={14} color={theme.colors.text} style={{ marginRight: 6 }} />
+        )}
+        <Text
+          style={[
+            styles.sortMenuText,
+            sortMode === "created" && styles.sortMenuTextActive,
+          ]}
+        >
+          Last Created
+        </Text>
+      </View>
+    </TouchableOpacity>
+
+    <TouchableOpacity
+      style={styles.sortMenuItem}
+      onPress={() => {
+        setSortMode("az");
+        setShowSort(false);
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        {sortMode === "az" && (
+          <Ionicons name="checkmark" size={14} color={theme.colors.text} style={{ marginRight: 6 }} />
+        )}
+        <Text style={[styles.sortMenuText, sortMode === "az" && styles.sortMenuTextActive]}>
+          A–Z
+        </Text>
+      </View>
+    </TouchableOpacity>
+
+    <TouchableOpacity
+      style={styles.sortMenuItem}
+      onPress={() => {
+        setSortMode("za");
+        setShowSort(false);
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center" }}>
+        {sortMode === "za" && (
+          <Ionicons name="checkmark" size={14} color={theme.colors.text} style={{ marginRight: 6 }} />
+        )}
+        <Text style={[styles.sortMenuText, sortMode === "za" && styles.sortMenuTextActive]}>
+          Z–A
+        </Text>
+      </View>
+    </TouchableOpacity>
+  </View>
+)}
+
       </View>
 
       {ALL_LABELS.length > 0 && (
@@ -343,7 +425,7 @@ export default function RecipesScreen({ navigation }) {
         </View>
       ) : (
         <FlatList
-          data={filtered}
+          data={sorted}
           keyExtractor={(item) => String(item.id)}
           renderItem={renderItem}
           numColumns={2}
@@ -405,9 +487,39 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
+    position: "relative",
   },
   searchInput: { flex: 1, color: theme.colors.text, paddingVertical: 6 },
   clearBtn: { width: 24, height: 24, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: theme.colors.bgTop },
+  sortBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: theme.colors.bgTop,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
+  },
+  sortBtnText: { fontSize: 12, color: theme.colors.text, fontWeight: "600" },
+  sortMenu: {
+    position: "absolute",
+    top: "100%",
+    right: 8,
+    marginTop: 6,
+    backgroundColor: theme.colors.surface,
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
+    minWidth: 150,
+    paddingVertical: 6,
+    ...theme.shadow.soft,
+    zIndex: 20,
+  },
+  sortMenuItem: { paddingVertical: 8, paddingHorizontal: 12 },
+  sortMenuText: { fontSize: 13, color: theme.colors.text },
+  sortMenuTextActive: { fontWeight: "700" },
 
   labelsWrap: {
     paddingHorizontal: 14,
