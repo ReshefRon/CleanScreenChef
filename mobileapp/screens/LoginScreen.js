@@ -1,8 +1,6 @@
-// screens/LoginScreen.js
+// mobileapp/screens/LoginScreen.js
 import React, { useState } from "react";
-import {
-  SafeAreaView,
-} from "react-native-safe-area-context";
+import { SafeAreaView } from "react-native-safe-area-context";
 import {
   View,
   Text,
@@ -13,20 +11,33 @@ import {
   Modal,
   TextInput,
   StatusBar,
+  Alert,
+  ActivityIndicator,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { AntDesign, Ionicons } from "@expo/vector-icons";
+import { useNavigation } from "@react-navigation/native";
 import theme from "../theme";
 import PrimaryButton from "../components/PrimaryButton";
 import AboutModal from "../components/AboutModal";
 
 const { height, width } = Dimensions.get("window");
 
+// Update this to your backend IP if needed
+const API_BASE = "http://192.168.1.149:9000";
+
 export default function LoginScreen() {
-  // UI state only – no real auth logic yet
+  // UI state
   const [aboutOpen, setAboutOpen] = useState(false);
   const [forgotOpen, setForgotOpen] = useState(false);
   const [email, setEmail] = useState("");
+  const [otpCode, setOtpCode] = useState("");
+  const [sending, setSending] = useState(false);
+  const [verifying, setVerifying] = useState(false);
+  const [codeSent, setCodeSent] = useState(false);
+  const [devCode, setDevCode] = useState(""); // shows returned OTP for dev convenience
+
+  const navigation = useNavigation();
 
   return (
     <SafeAreaView style={{ flex: 1 }}>
@@ -67,27 +78,37 @@ export default function LoginScreen() {
           </View>
         </View>
 
-        {/* Lower: sheet with social buttons */}
+        {/* Lower: sheet with auth buttons */}
         <View style={styles.lowerHalf}>
           <View style={styles.sheet}>
+            {/* Google (temporarily disabled) */}
             <PrimaryButton
               label="Login with Google account"
-              onPress={() => {} /* UI only for now */}
+              onPress={() => {}}
               iconLeft={<AntDesign name="google" size={18} color="#fff" />}
               fullWidth
               testID="btn-google"
+              disabled
             />
 
+            {/* Apple (funny alert for now) */}
             <PrimaryButton
               label="Login with Apple account"
-              onPress={() => {} /* UI only for now */}
+              onPress={() =>
+                Alert.alert(
+                  "Apple Sign-In",
+                  "Looks like the app's developer is an Android user on a budget 😅. For the right fee, we'll unlock 'Sign in with Apple' too.",
+                  [{ text: "😂 lol", style: "cancel" }]
+                )
+              }
               iconLeft={<AntDesign name="apple1" size={20} color="#fff" />}
               fullWidth
               testID="btn-apple"
             />
 
+            {/* OTP entry point */}
             <TouchableOpacity onPress={() => setForgotOpen(true)} style={styles.forgotWrap}>
-              <Text style={styles.forgotText}>Forgot password?</Text>
+              <Text style={styles.forgotText}>Forgot Password?</Text>
             </TouchableOpacity>
           </View>
 
@@ -106,13 +127,18 @@ export default function LoginScreen() {
       {/* About modal */}
       <AboutModal visible={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* Forgot password modal (UI only) */}
-      <Modal visible={forgotOpen} transparent animationType="fade" onRequestClose={() => setForgotOpen(false)}>
+      {/* OTP Login modal */}
+      <Modal
+        visible={forgotOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setForgotOpen(false)}
+      >
         <View style={styles.fpBackdrop}>
           <View style={styles.fpCard}>
-            <Text style={styles.fpTitle}>Forgot password</Text>
+            <Text style={styles.fpTitle}>One-time login (OTP)</Text>
             <Text style={styles.fpHint}>
-              Enter your email. If it exists in our system, we’ll send a one-time login code.
+              Enter your email and we’ll send you a one-time code. For now this works for any email.
             </Text>
 
             <View style={styles.inputWrap}>
@@ -128,9 +154,103 @@ export default function LoginScreen() {
               />
             </View>
 
+            {/* Send code */}
             <View style={styles.fpButtons}>
-              <PrimaryButton label="Send code" onPress={() => {}} size="sm" />
+              <PrimaryButton
+                label={codeSent ? "Resend code" : "Send code"}
+                onPress={async () => {
+                  if (!email?.includes("@")) {
+                    return Alert.alert("Oops", "Please enter a valid email.");
+                  }
+                  setSending(true);
+                  try {
+                    const r = await fetch(`${API_BASE}/auth/otp/request`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ email }),
+                    });
+                    const data = await r.json();
+                    if (!r.ok) {
+                      Alert.alert("Failed", data?.detail || "Could not send code");
+                    } else {
+                      setCodeSent(true);
+                      setDevCode(data?.dev_code || "");
+                    }
+                  } catch (e) {
+                    Alert.alert("Network error", String(e?.message || e));
+                  } finally {
+                    setSending(false);
+                  }
+                }}
+                size="sm"
+              />
               <PrimaryButton label="Close" onPress={() => setForgotOpen(false)} size="sm" />
+            </View>
+
+            {sending ? (
+              <View style={{ alignItems: "center", marginTop: 8 }}>
+                <ActivityIndicator />
+              </View>
+            ) : null}
+
+            {/* Dev helper: show code returned by server (dev only) */}
+            {devCode ? (
+              <Text style={[styles.fpHint, { marginTop: 6 }]}>
+                Dev code:{" "}
+                <Text style={{ fontWeight: "700", color: theme.colors.text }}>
+                  {devCode}
+                </Text>
+              </Text>
+            ) : null}
+
+            {/* Code input + verify */}
+            <View style={[styles.inputWrap, { marginTop: 8 }]}>
+              <Ionicons name="key-outline" size={18} color={theme.colors.subtext} />
+              <TextInput
+                value={otpCode}
+                onChangeText={setOtpCode}
+                placeholder="6-digit code"
+                placeholderTextColor={theme.colors.subtext}
+                style={styles.input}
+                keyboardType="number-pad"
+              />
+            </View>
+
+            <View style={styles.fpButtons}>
+              <PrimaryButton
+                label={verifying ? "Verifying..." : "Verify & Continue"}
+                onPress={async () => {
+                  if (!email?.includes("@") || !otpCode) {
+                    return Alert.alert("Oops", "Enter your email and the code.");
+                  }
+                  setVerifying(true);
+                  try {
+                    const r = await fetch(`${API_BASE}/auth/otp/verify`, {
+                      method: "POST",
+                      headers: { "Content-Type": "application/json" },
+                      body: JSON.stringify({ email, code: otpCode }),
+                    });
+                    const data = await r.json();
+                    if (!r.ok) {
+                      Alert.alert("Invalid", data?.detail || "Invalid or expired code");
+                    } else {
+                      // username = part before "@"
+                      const authorName = (email.split("@")[0] || "guest").trim();
+                      setForgotOpen(false);
+                      // Navigate to Home and pass authorName as param
+                      navigation.reset({
+                        index: 0,
+                        routes: [{ name: "Home", params: { authorName } }],
+                      });
+                    }
+                  } catch (e) {
+                    Alert.alert("Network error", String(e?.message || e));
+                  } finally {
+                    setVerifying(false);
+                  }
+                }}
+                size="sm"
+              />
             </View>
           </View>
         </View>
@@ -165,7 +285,7 @@ const styles = StyleSheet.create({
   },
   logo: {
     alignSelf: "center",
-    width: Math.min(height * 0.50, 380),
+    width: Math.min(height * 0.5, 380),
     height: Math.min(height * 0.28, 220),
     marginBottom: theme.spacing.lg,
   },
@@ -225,7 +345,7 @@ const styles = StyleSheet.create({
     opacity: 0.12,
   },
 
-  // Forgot password UI
+  // OTP modal
   fpBackdrop: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.35)",
