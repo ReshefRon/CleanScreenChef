@@ -6,6 +6,7 @@ import HomeScreen from "./screens/HomeScreen";
 import MealDBScreen from "./screens/MealDBScreen";
 import RecipesScreen from "./screens/RecipesScreen";
 import StepScreen from "./screens/StepScreen";
+import LoginScreen from "./screens/LoginScreen";
 
 
 // Preload random loader GIFs once on app start
@@ -25,7 +26,8 @@ export default function App() {
   return (
     <NavigationContainer>
       {/* Keep headers hidden; StepScreen has its own floating back button */}
-      <Stack.Navigator screenOptions={{ headerShown: false }}>
+      <Stack.Navigator screenOptions={{ headerShown: false }} initialRouteName="Login">
+        <Stack.Screen name="Login" component={LoginScreen} />
         <Stack.Screen name="Home" component={HomeScreen} />
         <Stack.Screen name="MealDB" component={MealDBScreen} options={{ title: "TheMealDB" }} />
         <Stack.Screen name="Recipes" component={RecipesScreen} />
