@@ -11,18 +11,19 @@ import {
   TouchableOpacity,
   Modal,
 } from "react-native";
-import { Image as ExpoImage } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import theme from "../theme";
 import { timeGreeting } from "../utils/greeting";
 import PrimaryButton from "../components/PrimaryButton";
 import SettingsModal from "../components/SettingsModal";
 import AboutModal from "../components/AboutModal";
+import ComingSoonModal from "../components/ComingSoonModal";
 
 const { height, width } = Dimensions.get("window");
 
-export default function HomeScreen({ navigation }) {
-  const userName = "Ron";
+export default function HomeScreen({ navigation, route }) {
+  // take authorName from params, fallback to "Chef"
+  const userName = route?.params?.authorName || "Chef";
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -112,25 +113,8 @@ export default function HomeScreen({ navigation }) {
         onChange={setSettings}
       />
       <AboutModal visible={aboutOpen} onClose={() => setAboutOpen(false)} />
-
       {/* Coming Soon dialog */}
-      <Modal visible={comingOpen} transparent animationType="fade" onRequestClose={() => setComingOpen(false)}>
-        <View style={styles.csBackdrop}>
-          <View style={styles.csCard}>
-            <Text style={styles.csTitle}>Coming Soon…</Text>
-            <Text style={styles.csSubtitle}>
-              We’re cooking this feature right now. Stay tuned!
-            </Text>
-            <ExpoImage
-              source={require("../assets/comingsoon.gif")}
-              style={styles.csGif}
-              contentFit="contain"
-              transition={0}
-            />
-            <PrimaryButton label="Close" onPress={() => setComingOpen(false)} />
-          </View>
-        </View>
-      </Modal>
+      <ComingSoonModal visible={comingOpen} onClose={() => setComingOpen(false)} />
     </SafeAreaView>
   );
 }

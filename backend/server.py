@@ -69,6 +69,16 @@ app.add_middleware(
 # Serve static files, e.g. /static/data/recipes/*.json or /static/recipes/*/cover.png
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR), html=False), name="static")
 
+# ---------- Auth router (signup/login) ----------
+try:
+    # when running as: uvicorn backend.server:app
+    from backend.auth.router import router as auth_router
+except ModuleNotFoundError:
+    # when running as: python backend/server.py
+    from auth.router import router as auth_router
+app.include_router(auth_router)  # router has prefix="/auth"
+
+
 # ---------- Utilities ----------
 def _load_index() -> List[Dict[str, Any]]:
     """Load the recipes index (returns empty list if not present)."""

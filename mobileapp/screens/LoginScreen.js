@@ -1,6 +1,6 @@
 // mobileapp/screens/LoginScreen.js
-import React, { useState } from "react";
-import { SafeAreaView } from "react-native-safe-area-context";
+import React, { useEffect, useRef, useState } from "react";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   View,
   Text,
@@ -12,7 +12,9 @@ import {
   TextInput,
   StatusBar,
   Alert,
-  ActivityIndicator,
+  KeyboardAvoidingView,
+  Platform,
+  ScrollView,
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import { AntDesign, Ionicons } from "@expo/vector-icons";
@@ -20,24 +22,172 @@ import { useNavigation } from "@react-navigation/native";
 import theme from "../theme";
 import PrimaryButton from "../components/PrimaryButton";
 import AboutModal from "../components/AboutModal";
+import ComingSoonModal from "../components/ComingSoonModal";
 
 const { height, width } = Dimensions.get("window");
 
-// Update this to your backend IP if needed
+// Backend base URL (update if needed)
 const API_BASE = "http://192.168.1.149:9000";
 
+// Validators (same as backend)
+const USERNAME_OK = (v) => /^[a-zA-Z0-9._-]{3,20}$/.test(v || "");
+const EMAIL_OK = (v) => /^\S+@\S+\.\S+$/.test(v || "");
+const PASSWORD_HAS_LEN = (v) => (v || "").length >= 8;
+const PASSWORD_HAS_LETTER = (v) => /[A-Za-z]/.test(v || "");
+const PASSWORD_HAS_DIGIT = (v) => /\d/.test(v || "");
+const PASSWORD_OK = (v) =>
+  PASSWORD_HAS_LEN(v) && PASSWORD_HAS_LETTER(v) && PASSWORD_HAS_DIGIT(v);
+
+// Small checklist UI (used only in Sign up)
+function RuleItem({ ok, label }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2 }}>
+      <Ionicons name={ok ? "checkmark-circle" : "close-circle"} size={14} color={ok ? "#2e7d32" : "#b00020"} />
+      <Text style={{ fontSize: 12, color: ok ? "#2e7d32" : "#b00020" }}>{label}</Text>
+    </View>
+  );
+}
+function PasswordChecklist({ value }) {
+  return (
+    <View style={{ marginTop: 4 }}>
+      <RuleItem ok={PASSWORD_HAS_LEN(value)} label="At least 8 characters" />
+      <RuleItem ok={PASSWORD_HAS_LETTER(value)} label="Contains a letter (A–Z or a–z)" />
+      <RuleItem ok={PASSWORD_HAS_DIGIT(value)} label="Contains a digit (0–9)" />
+    </View>
+  );
+}
+
 export default function LoginScreen() {
+  // safe-area insets
+  const insets = useSafeAreaInsets();
   // UI state
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [forgotOpen, setForgotOpen] = useState(false);
-  const [email, setEmail] = useState("");
-  const [otpCode, setOtpCode] = useState("");
-  const [sending, setSending] = useState(false);
-  const [verifying, setVerifying] = useState(false);
-  const [codeSent, setCodeSent] = useState(false);
-  const [devCode, setDevCode] = useState(""); // shows returned OTP for dev convenience
+  const [comingOpen, setComingOpen] = useState(false); // ComingSoonModal
+  const [helpOpen, setHelpOpen] = useState(null); // "username" | "password" | null
+
+  // auth mode
+  const [mode, setMode] = useState("login"); // "login" | "signup"
+  const isLogin = mode === "login";
+
+
+  // Scroll / sticky header helpers
+  const scrollRef = useRef(null);
+  const [sheetH, setSheetH] = useState(0);
+  const [contentH, setContentH] = useState(0);
+  const [showScrollHint, setShowScrollHint] = useState(false);
+
+  useEffect(() => {
+  requestAnimationFrame(() => scrollRef.current?.scrollTo?.({ y: 0, animated: true }));
+}, [mode]);
+
+  // (ד) separate form states (no leakage between tabs)
+  // Login form
+  const [loginEmail, setLoginEmail] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [showLoginPwd, setShowLoginPwd] = useState(false);
+  const [errorsLogin, setErrorsLogin] = useState({ email: undefined, password: undefined });
+
+  // Sign up form
+  const [signupEmail, setSignupEmail] = useState("");
+  const [signupUsername, setSignupUsername] = useState("");
+  const [signupPassword, setSignupPassword] = useState("");
+  const [signupConfirm, setSignupConfirm] = useState("");
+  const [showSignupPwd, setShowSignupPwd] = useState(false);
+  const [showSignupConfirm, setShowSignupConfirm] = useState(false);
+  const [errorsSignup, setErrorsSignup] = useState({
+    email: undefined,
+    username: undefined,
+    password: undefined,
+    confirm: undefined,
+  });
+
+  // loading
+  const [submitting, setSubmitting] = useState(false);
 
   const navigation = useNavigation();
+
+  const doLogin = async () => {
+    setErrorsLogin({});
+    let has = false;
+    const nextErr = {};
+    if (!EMAIL_OK(loginEmail)) {
+      has = true;
+      nextErr.email = "Please enter a valid email.";
+    }
+    if (!loginPassword) {
+      has = true;
+      nextErr.password = "Please enter your password.";
+    }
+    if (has) return setErrorsLogin(nextErr);
+
+    setSubmitting(true);
+    try {
+      const r = await fetch(`${API_BASE}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: loginEmail, password: loginPassword }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        Alert.alert("Login failed", data?.detail || "Invalid email or password. Please try again.");
+        return;
+        }
+      const authorName = data?.user?.username || (loginEmail.split("@")[0] || "guest");
+      navigation.reset({ index: 0, routes: [{ name: "Home", params: { authorName } }] });
+    } catch (e) {
+      Alert.alert("Network error", String(e?.message || e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const doSignup = async () => {
+    setErrorsSignup({});
+    let has = false;
+    const nextErr = {};
+    if (!EMAIL_OK(signupEmail)) {
+      has = true;
+      nextErr.email = "Please enter a valid email.";
+    }
+    if (!USERNAME_OK(signupUsername)) {
+      has = true;
+      nextErr.username = "3–20 chars; letters/digits . _ - only.";
+    }
+    if (!PASSWORD_OK(signupPassword)) {
+      has = true;
+      nextErr.password = "At least 8 chars, include letters and digits.";
+    }
+    if (signupConfirm !== signupPassword) {
+      has = true;
+      nextErr.confirm = "Passwords do not match.";
+    }
+    if (has) return setErrorsSignup(nextErr);
+
+    setSubmitting(true);
+    try {
+      const r = await fetch(`${API_BASE}/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: signupEmail,
+          username: signupUsername,
+          password: signupPassword,
+          confirm_password: signupConfirm,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        Alert.alert("Sign up failed", data?.detail || "Registration failed.");
+        return;
+      }
+      const authorName = data?.user?.username || signupUsername || (signupEmail.split("@")[0] || "guest");
+      navigation.reset({ index: 0, routes: [{ name: "Home", params: { authorName } }] });
+    } catch (e) {
+      Alert.alert("Network error", String(e?.message || e));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <SafeAreaView style={{ flex: 1 }}>
@@ -62,199 +212,272 @@ export default function LoginScreen() {
         </View>
 
         {/* Upper: logo + welcome */}
-        <View style={styles.upperHalf}>
-          <Image
-            source={require("../assets/logo.png")}
-            style={styles.logo}
-            resizeMode="contain"
-          />
+        <View style={[styles.upperHalf, { paddingTop: insets.top + 2 }]}>
+          <Image source={require("../assets/logo.png")} style={styles.logo} resizeMode="contain" />
           <View style={styles.greetingWrap}>
-            <Text style={styles.title} numberOfLines={2}>
-              Welcome to CleanScreenChef!
-            </Text>
-            <Text style={styles.subtitle} numberOfLines={2}>
-              Sign in to start cooking distraction-free
-            </Text>
+            <Text style={styles.title} numberOfLines={2}>Welcome to CleanScreenChef!</Text>
+            <Text style={styles.subtitle} numberOfLines={2}>Sign in to start cooking distraction-free</Text>
           </View>
         </View>
 
-        {/* Lower: sheet with auth buttons */}
-        <View style={styles.lowerHalf}>
-          <View style={styles.sheet}>
-            {/* Google (temporarily disabled) */}
-            <PrimaryButton
-              label="Login with Google account"
-              onPress={() => {}}
-              iconLeft={<AntDesign name="google" size={18} color="#fff" />}
-              fullWidth
-              testID="btn-google"
-              disabled
-            />
+        {/* Lower: sheet with auth UI (g: keyboard avoiding) */}
+          <KeyboardAvoidingView
+          style={[styles.lowerHalf, { marginTop: -120}]}
+          behavior={Platform.OS === "ios" ? "padding" : undefined}
+        >
+          <View
+            style={[
+       styles.sheet,
+       isLogin ? styles.sheetLogin : styles.sheetSignup,
+       { marginBottom: Math.max(insets.bottom, 16) }
+     ]}
+            onLayout={(e) => setSheetH(e.nativeEvent.layout.height)}
+          >
 
-            {/* Apple (funny alert for now) */}
-            <PrimaryButton
-              label="Login with Apple account"
-              onPress={() =>
-                Alert.alert(
-                  "Apple Sign-In",
-                  "Looks like the app's developer is an Android user on a budget 😅. For the right fee, we'll unlock 'Sign in with Apple' too.",
-                  [{ text: "😂 lol", style: "cancel" }]
-                )
-              }
-              iconLeft={<AntDesign name="apple1" size={20} color="#fff" />}
-              fullWidth
-              testID="btn-apple"
-            />
+            <View style={styles.toggleFixedWrap}>
+              <View style={styles.toggleRow}>
+                <TouchableOpacity
+                  style={[styles.toggleBtn, isLogin && styles.toggleActive]}
+                  onPress={() => {
+                    scrollRef.current?.scrollTo?.({ y: 0, animated: false });
+                    setMode("login");
+                  }}
+                  accessibilityLabel="Switch to login"
+                >
+                  <Text style={[styles.toggleText, isLogin && styles.toggleTextActive]}>Log in</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.toggleBtn, !isLogin && styles.toggleActive]}
+                  onPress={() => {
+                    scrollRef.current?.scrollTo?.({ y: 0, animated: false });
+                    setMode("signup");
+                  }}
+                  accessibilityLabel="Switch to sign up"
+                >
+                  <Text style={[styles.toggleText, !isLogin && styles.toggleTextActive]}>Sign up</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
 
-            {/* OTP entry point */}
-            <TouchableOpacity onPress={() => setForgotOpen(true)} style={styles.forgotWrap}>
-              <Text style={styles.forgotText}>Forgot Password?</Text>
-            </TouchableOpacity>
+            <ScrollView
+              ref={scrollRef}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={[styles.sheetContent, { paddingTop: 10 }]}
+              onContentSizeChange={(_, h) => {
+                setContentH(h);
+                setShowScrollHint(h > sheetH + 8);
+              }}
+              onScroll={({ nativeEvent }) => {
+                const y = nativeEvent.contentOffset?.y || 0;
+                if (y > 2 && showScrollHint) setShowScrollHint(false);
+              }}
+              scrollEventThrottle={16}
+            >
+              
+
+              {isLogin ? (
+                <>
+                  {/* Email */}
+                  <View style={styles.inputWrap}>
+                    <Ionicons name="mail-outline" size={18} color={theme.colors.subtext} />
+                    <TextInput
+                      value={loginEmail}
+                      onChangeText={(v) => { setLoginEmail(v); if (errorsLogin.email) setErrorsLogin({ ...errorsLogin, email: undefined }); }}
+                      placeholder="Email"
+                      placeholderTextColor={theme.colors.subtext}
+                      style={styles.input}
+                      keyboardType="email-address"
+                      autoCapitalize="none"
+                      returnKeyType="next"
+                    />
+                  </View>
+                  {errorsLogin.email ? <Text style={styles.errorText}>{errorsLogin.email}</Text> : null}
+
+                  {/* Password (no help header in Login by request) */}
+                  <View style={styles.inputWrap}>
+                    <Ionicons name="lock-closed-outline" size={18} color={theme.colors.subtext} />
+                    <TextInput
+                      value={loginPassword}
+                      onChangeText={(v) => { setLoginPassword(v); if (errorsLogin.password) setErrorsLogin({ ...errorsLogin, password: undefined }); }}
+                      placeholder="Password"
+                      placeholderTextColor={theme.colors.subtext}
+                      style={styles.input}
+                      secureTextEntry={!showLoginPwd}
+                      autoCapitalize="none"
+                      returnKeyType="done"
+                      onSubmitEditing={doLogin}
+                    />
+                    <TouchableOpacity onPress={() => setShowLoginPwd((x) => !x)} accessibilityLabel="Show or hide password">
+                      <Ionicons name={showLoginPwd ? "eye-off-outline" : "eye-outline"} size={18} color={theme.colors.subtext} />
+                    </TouchableOpacity>
+                  </View>
+                  {errorsLogin.password ? <Text style={styles.errorText}>{errorsLogin.password}</Text> : null}
+
+                  <PrimaryButton label={submitting ? "Please wait…" : "Log in"} onPress={doLogin} disabled={submitting} fullWidth />
+
+                  {/* Forgot password → Coming Soon for now */}
+                  <TouchableOpacity onPress={() => setComingOpen(true)} style={styles.forgotWrap}>
+                    <Text style={styles.forgotText}>Forgot password?</Text>
+                  </TouchableOpacity>
+                </>
+              ) : (
+                <>
+                  {/* Email */}
+                  <View style={styles.inputWrap}>
+                    <Ionicons name="mail-outline" size={18} color={theme.colors.subtext} />
+                    <TextInput
+                      value={signupEmail}
+                      onChangeText={(v) => { setSignupEmail(v); if (errorsSignup.email) setErrorsSignup({ ...errorsSignup, email: undefined }); }}
+                      placeholder="Email"
+                      placeholderTextColor={theme.colors.subtext}
+                      style={styles.input}
+                      keyboardType="email-address"
+                      autoCapitalize="none"
+                      returnKeyType="next"
+                    />
+                  </View>
+                  {errorsSignup.email ? <Text style={styles.errorText}>{errorsSignup.email}</Text> : null}
+
+                  {/* Field header with help icon (Sign up > Username) */}
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 10 }}>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.subtext }}>Username</Text>
+                    <TouchableOpacity onPress={() => setHelpOpen("username")} accessibilityLabel="Username rules">
+                      <Ionicons name="help-circle-outline" size={18} color={theme.colors.subtext} />
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Username */}
+                  <View style={styles.inputWrap}>
+                    <Ionicons name="person-outline" size={18} color={theme.colors.subtext} />
+                    <TextInput
+                      value={signupUsername}
+                      onChangeText={(v) => { setSignupUsername(v); if (errorsSignup.username) setErrorsSignup({ ...errorsSignup, username: undefined }); }}
+                      placeholder="Username"
+                      placeholderTextColor={theme.colors.subtext}
+                      style={styles.input}
+                      autoCapitalize="none"
+                      returnKeyType="next"
+                    />
+                  </View>
+                  {errorsSignup.username ? <Text style={styles.errorText}>{errorsSignup.username}</Text> : null}
+
+                  {/* Field header with help icon (Sign up > Password) */}
+                  <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginTop: 10 }}>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: theme.colors.subtext }}>Password</Text>
+                    <TouchableOpacity onPress={() => setHelpOpen("password")} accessibilityLabel="Password rules">
+                      <Ionicons name="help-circle-outline" size={18} color={theme.colors.subtext} />
+                    </TouchableOpacity>
+                  </View>
+
+                  {/* Password */}
+                  <View style={styles.inputWrap}>
+                    <Ionicons name="lock-closed-outline" size={18} color={theme.colors.subtext} />
+                    <TextInput
+                      value={signupPassword}
+                      onChangeText={(v) => { setSignupPassword(v); if (errorsSignup.password) setErrorsSignup({ ...errorsSignup, password: undefined }); }}
+                      placeholder="Password"
+                      placeholderTextColor={theme.colors.subtext}
+                      style={styles.input}
+                      secureTextEntry={!showSignupPwd}
+                      autoCapitalize="none"
+                      returnKeyType="next"
+                    />
+                    <TouchableOpacity onPress={() => setShowSignupPwd((x) => !x)} accessibilityLabel="Show or hide password">
+                      <Ionicons name={showSignupPwd ? "eye-off-outline" : "eye-outline"} size={18} color={theme.colors.subtext} />
+                    </TouchableOpacity>
+                  </View>
+                  <PasswordChecklist value={signupPassword} />
+                  {errorsSignup.password ? <Text style={styles.errorText}>{errorsSignup.password}</Text> : null}
+
+                  {/* Confirm */}
+                  <View style={styles.inputWrap}>
+                    <Ionicons name="checkmark-done-outline" size={18} color={theme.colors.subtext} />
+                    <TextInput
+                      value={signupConfirm}
+                      onChangeText={(v) => { setSignupConfirm(v); if (errorsSignup.confirm) setErrorsSignup({ ...errorsSignup, confirm: undefined }); }}
+                      placeholder="Confirm password"
+                      placeholderTextColor={theme.colors.subtext}
+                      style={styles.input}
+                      secureTextEntry={!showSignupConfirm}
+                      autoCapitalize="none"
+                      returnKeyType="done"
+                      onSubmitEditing={doSignup}
+                    />
+                    <TouchableOpacity onPress={() => setShowSignupConfirm((x) => !x)} accessibilityLabel="Show or hide confirm password">
+                      <Ionicons name={showSignupConfirm ? "eye-off-outline" : "eye-outline"} size={18} color={theme.colors.subtext} />
+                    </TouchableOpacity>
+                  </View>
+                  {errorsSignup.confirm ? <Text style={styles.errorText}>{errorsSignup.confirm}</Text> : null}
+
+                  <PrimaryButton label={submitting ? "Please wait…" : "Create account"} onPress={doSignup} disabled={submitting} fullWidth />
+                </>
+              )}
+
+              {/* Divider */}
+              <View style={styles.dividerRow}>
+                <View style={styles.divider} />
+                <Text style={styles.dividerText}>or continue with</Text>
+                <View style={styles.divider} />
+              </View>
+
+              {/* Google → Coming Soon for now */}
+              <PrimaryButton
+                label="Continue with Google"
+                onPress={() => setComingOpen(true)}
+                iconLeft={<AntDesign name="google" size={18} color="#fff" />}
+                fullWidth
+                testID="btn-google"
+              />
+            </ScrollView>
           </View>
+
+         
+          {showScrollHint ? (
+            <View style={styles.scrollHint}>
+              <Ionicons name="chevron-down-outline" size={20} color={theme.colors.subtext} />
+            </View>
+          ) : null}
 
           {/* Footer credit under the block */}
-          <View style={styles.footer}>
-            <Text style={styles.footerText}>
-              © 2025 Ron Reshef – All rights reserved
-            </Text>
-          </View>
-        </View>
-
-        {/* Soft bottom accent */}
-        <View style={styles.bottomAccent} />
+        </KeyboardAvoidingView>
       </LinearGradient>
+      
+      {/* Watermark on background */}
+      <View style={styles.footer}>
+        <Text style={styles.footerText}>© 2025 Ron Reshef – All rights reserved</Text>
+      </View>
 
       {/* About modal */}
       <AboutModal visible={aboutOpen} onClose={() => setAboutOpen(false)} />
 
-      {/* OTP Login modal */}
-      <Modal
-        visible={forgotOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setForgotOpen(false)}
-      >
+      {/* Help modal for Username/Password rules (b: raise a bit) */}
+      <Modal visible={!!helpOpen} transparent animationType="fade" onRequestClose={() => setHelpOpen(null)}>
         <View style={styles.fpBackdrop}>
           <View style={styles.fpCard}>
-            <Text style={styles.fpTitle}>One-time login (OTP)</Text>
-            <Text style={styles.fpHint}>
-              Enter your email and we’ll send you a one-time code. For now this works for any email.
+            <Text style={styles.fpTitle}>
+              {helpOpen === "username" ? "Username rules" : "Password rules"}
             </Text>
-
-            <View style={styles.inputWrap}>
-              <Ionicons name="mail-outline" size={18} color={theme.colors.subtext} />
-              <TextInput
-                value={email}
-                onChangeText={setEmail}
-                placeholder="your@email.com"
-                placeholderTextColor={theme.colors.subtext}
-                style={styles.input}
-                keyboardType="email-address"
-                autoCapitalize="none"
-              />
-            </View>
-
-            {/* Send code */}
-            <View style={styles.fpButtons}>
-              <PrimaryButton
-                label={codeSent ? "Resend code" : "Send code"}
-                onPress={async () => {
-                  if (!email?.includes("@")) {
-                    return Alert.alert("Oops", "Please enter a valid email.");
-                  }
-                  setSending(true);
-                  try {
-                    const r = await fetch(`${API_BASE}/auth/otp/request`, {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ email }),
-                    });
-                    const data = await r.json();
-                    if (!r.ok) {
-                      Alert.alert("Failed", data?.detail || "Could not send code");
-                    } else {
-                      setCodeSent(true);
-                      setDevCode(data?.dev_code || "");
-                    }
-                  } catch (e) {
-                    Alert.alert("Network error", String(e?.message || e));
-                  } finally {
-                    setSending(false);
-                  }
-                }}
-                size="sm"
-              />
-              <PrimaryButton label="Close" onPress={() => setForgotOpen(false)} size="sm" />
-            </View>
-
-            {sending ? (
-              <View style={{ alignItems: "center", marginTop: 8 }}>
-                <ActivityIndicator />
+            {helpOpen === "username" ? (
+              <View style={{ marginTop: 8 }}>
+                <Text style={styles.fpHint}>Use 3–20 characters.</Text>
+                <Text style={styles.fpHint}>Allowed: letters, digits, dot (.), underscore (_), hyphen (-).</Text>
+                <Text style={styles.fpHint}>No spaces or special symbols.</Text>
               </View>
-            ) : null}
-
-            {/* Dev helper: show code returned by server (dev only) */}
-            {devCode ? (
-              <Text style={[styles.fpHint, { marginTop: 6 }]}>
-                Dev code:{" "}
-                <Text style={{ fontWeight: "700", color: theme.colors.text }}>
-                  {devCode}
-                </Text>
-              </Text>
-            ) : null}
-
-            {/* Code input + verify */}
-            <View style={[styles.inputWrap, { marginTop: 8 }]}>
-              <Ionicons name="key-outline" size={18} color={theme.colors.subtext} />
-              <TextInput
-                value={otpCode}
-                onChangeText={setOtpCode}
-                placeholder="6-digit code"
-                placeholderTextColor={theme.colors.subtext}
-                style={styles.input}
-                keyboardType="number-pad"
-              />
-            </View>
-
-            <View style={styles.fpButtons}>
-              <PrimaryButton
-                label={verifying ? "Verifying..." : "Verify & Continue"}
-                onPress={async () => {
-                  if (!email?.includes("@") || !otpCode) {
-                    return Alert.alert("Oops", "Enter your email and the code.");
-                  }
-                  setVerifying(true);
-                  try {
-                    const r = await fetch(`${API_BASE}/auth/otp/verify`, {
-                      method: "POST",
-                      headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ email, code: otpCode }),
-                    });
-                    const data = await r.json();
-                    if (!r.ok) {
-                      Alert.alert("Invalid", data?.detail || "Invalid or expired code");
-                    } else {
-                      // username = part before "@"
-                      const authorName = (email.split("@")[0] || "guest").trim();
-                      setForgotOpen(false);
-                      // Navigate to Home and pass authorName as param
-                      navigation.reset({
-                        index: 0,
-                        routes: [{ name: "Home", params: { authorName } }],
-                      });
-                    }
-                  } catch (e) {
-                    Alert.alert("Network error", String(e?.message || e));
-                  } finally {
-                    setVerifying(false);
-                  }
-                }}
-                size="sm"
-              />
-            </View>
+            ) : (
+              <View style={{ marginTop: 8 }}>
+                <Text style={styles.fpHint}>At least 8 characters.</Text>
+                <Text style={styles.fpHint}>Must include at least one letter (A–Z or a–z).</Text>
+                <Text style={styles.fpHint}>Must include at least one digit (0–9).</Text>
+              </View>
+            )}
+            <PrimaryButton label="Got it" onPress={() => setHelpOpen(null)} />
           </View>
         </View>
       </Modal>
+
+      {/* Shared Coming Soon modal */}
+      <ComingSoonModal visible={comingOpen} onClose={() => setComingOpen(false)} />
     </SafeAreaView>
   );
 }
@@ -280,16 +503,16 @@ const styles = StyleSheet.create({
 
   upperHalf: {
     flex: 1,
-    paddingTop: theme.spacing.xl,
+    paddingTop: theme.spacing.xs,
     paddingHorizontal: theme.spacing.lg,
   },
   logo: {
     alignSelf: "center",
     width: Math.min(height * 0.5, 380),
-    height: Math.min(height * 0.28, 220),
-    marginBottom: theme.spacing.lg,
+    height: Math.min(height * 0.18, 140),
+    marginBottom: 6,
   },
-  greetingWrap: { flex: 1, justifyContent: "center" },
+  greetingWrap: { flex: 1, justifyContent: "flex-start" },
   title: {
     textAlign: "center",
     color: theme.colors.text,
@@ -301,23 +524,43 @@ const styles = StyleSheet.create({
     textAlign: "center",
     color: theme.colors.subtext,
     fontSize: 14,
-    marginTop: 6,
+    marginTop: 4,
   },
 
   lowerHalf: {
     flex: 1,
-    justifyContent: "center",
+    justifyContent: "flex-start",
     paddingHorizontal: theme.spacing.lg,
   },
+
   sheet: {
     backgroundColor: theme.colors.surface,
     borderRadius: theme.radius.xl,
     padding: theme.spacing.lg,
-    gap: theme.spacing.md,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border,
     ...theme.shadow.soft,
-    marginBottom: Math.max(theme.spacing.md, height * 0.06),
+    // (ג) fixed max-height + internal scroll
+     maxHeight: Math.min(height * 0.56, 500),
+    minHeight: 360,
+  },
+  sheetLogin: {
+    maxHeight: Math.min(height * 0.48, 370),
+  },
+  sheetSignup: {
+    maxHeight: Math.min(height * 0.60, 300),
+  },
+  sheetContent: {
+    gap: theme.spacing.md,
+    paddingBottom: theme.spacing.sm,
+  },
+  toggleFixedWrap: {
+    backgroundColor: theme.colors.surface,
+    paddingTop: 2,
+    paddingBottom: 6,
+    marginBottom: 8,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: theme.colors.border,
   },
 
   forgotWrap: { alignItems: "center", marginTop: 4 },
@@ -333,19 +576,9 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
 
-  bottomAccent: {
-    position: "absolute",
-    bottom: -height * 0.06,
-    left: -width * 0.1,
-    right: -width * 0.1,
-    height: height * 0.18,
-    borderTopLeftRadius: width,
-    borderTopRightRadius: width,
-    backgroundColor: theme.colors.accent,
-    opacity: 0.12,
-  },
+  // (א) removed bottomAccent from LoginScreen
 
-  // OTP modal
+  // Modal / inputs reused styles
   fpBackdrop: {
     flex: 1,
     backgroundColor: "rgba(0,0,0,0.35)",
@@ -363,6 +596,8 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: theme.colors.border,
     ...theme.shadow.soft,
+    // (ב) raise help modal slightly above Android bottom bar
+    marginBottom: 24,
   },
   fpTitle: {
     fontSize: 18,
@@ -390,10 +625,56 @@ const styles = StyleSheet.create({
     flex: 1,
     color: theme.colors.text,
   },
-  fpButtons: {
+  toggleRow: {
     flexDirection: "row",
-    justifyContent: "center",
-    gap: theme.spacing.md,
+    backgroundColor: theme.colors.card || "#fff",
+    borderRadius: theme.radius.lg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: theme.colors.border,
+    overflow: "hidden",
+  },
+  toggleBtn: {
+    flex: 1,
+    alignItems: "center",
+    paddingVertical: 10,
+  },
+  toggleActive: {
+    backgroundColor: "#00000010",
+  },
+  toggleText: {
+    color: theme.colors.subtext,
+    fontWeight: "600",
+  },
+  toggleTextActive: {
+    color: theme.colors.text,
+  },
+  errorText: {
+    color: "#d33",
+    fontSize: 12,
+    marginTop: -6,
+    marginBottom: 6,
+  },
+  dividerRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
     marginTop: 6,
+  },
+  divider: {
+    flex: 1,
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: theme.colors.border,
+  },
+  dividerText: {
+    color: theme.colors.subtext,
+    fontSize: 12,
+  },
+  scrollHint: {
+    position: "absolute",
+    bottom: 10,
+    left: 0,
+    right: 0,
+    alignItems: "center",
+    pointerEvents: "none",
   },
 });
