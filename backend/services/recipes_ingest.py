@@ -5,7 +5,7 @@
 
 import json, re
 from pathlib import Path
-from typing import List, Tuple
+from typing import List, Tuple, Any, Optional
 from datetime import datetime, timezone
 import requests
 
@@ -104,7 +104,13 @@ def extract_labels_from_meal(meal: dict) -> List[str]:
 
 # --------------------- main flow ---------------------
 
-def import_from_mealdb(external_id: str, supplied_title: str) -> Tuple[int, dict]:
+def import_from_mealdb(
+    external_id: str,
+    supplied_title: str,
+    audio_opts: Optional[dict] = None,     # kept for backward compatibility (unused here)
+    username: Optional[str] = None,
+    user_id: Optional[Any] = None,
+) -> Tuple[int, dict]:
     """
     Import a recipe from TheMealDB by id.
 
@@ -152,7 +158,7 @@ def import_from_mealdb(external_id: str, supplied_title: str) -> Tuple[int, dict
     # 3) labels (unchanged)
     labels = extract_labels_from_meal(meal)
 
-    # 4) persist (unchanged structure, but we also expose slug and paths in response)
+    # 4) persist (same structure, but with real attribution from params)
     new_id = next_internal_id(rows)
     path_slug = slug_for_paths_from_title(supplied_title)
     created_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
@@ -163,12 +169,12 @@ def import_from_mealdb(external_id: str, supplied_title: str) -> Tuple[int, dict
     new_row = {
         "id": new_id,
         "title": supplied_title,                 # keep title as the canonical key
-        "user_id": 2,                            # placeholder until auth
-        "user_name": "ron",                      # placeholder until auth
+        "user_id": user_id if user_id is not None else None,
+        "user_name": (username or "guest"),
         "createdAt": created_at,
         "labels": labels,                        # flat list
         "image_url": image_url,
-        "recipe":    recipe_path
+        "recipe":    recipe_path,
     }
 
     rows.append(new_row)

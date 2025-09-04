@@ -179,7 +179,14 @@ def _safe_delete(path: Path) -> None:
 # ------------------------------------------------------------------------------
 # Job runner (5  steps)
 # ------------------------------------------------------------------------------
-def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opts: dict | None = None) -> None:
+def start_mealdb_import_job(
+    job_id: str,
+    external_id: str,
+    title: str,
+    audio_opts: dict | None = None,
+    username: str | None = None,
+    user_id: int | str | None = None,
+) -> None:
     """
     Spawn a background thread that:
       1) Adds the recipe row to DB (via import_from_mealdb)
@@ -226,7 +233,14 @@ def start_mealdb_import_job(job_id: str, external_id: str, title: str, audio_opt
                 time.sleep(DEV_DELAY)
 
             _dbg(f"STATIC_DIR = {STATIC_DIR}")
-            status_code, payload = import_from_mealdb(external_id, title)
+            # Forward identity so the created row is attributed properly
+            status_code, payload = import_from_mealdb(
+                external_id,
+                title,
+                audio_opts=audio_opts,   # ignored by service if unused
+                username=username or "guest",
+                user_id=user_id,
+            )
             _dbg(f"import_from_mealdb returned status={status_code}, payload keys={list(payload.keys())}")
 
             # Handle known statuses

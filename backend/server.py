@@ -173,16 +173,26 @@ def import_from_mealdb_route(payload: dict = Body(...)) -> JSONResponse:
         raise HTTPException(status_code=400, detail="Invalid body")
 
     external_id = str(payload.get("id", "")).strip()
-    # NEW: map legacy 'name' to 'title'
+    # Accept both {title} and legacy {name}
     supplied_title = str(payload.get("title") or payload.get("name") or "").strip()
 
     audio_opts = payload.get("audio") or {}
+    # NEW: carry creator identity
+    username = (payload.get("username") or "guest").strip()
+    user_id = payload.get("user_id")  # optional (can be None / str / int)
 
     if not external_id or not supplied_title:
         raise HTTPException(status_code=400, detail="id and title (or name) are required")
 
     try:
-        status_code, data = import_from_mealdb(external_id, supplied_title,audio_opts)
+        # NEW: forward username & user_id to services layer
+        status_code, data = import_from_mealdb(
+            external_id,
+            supplied_title,
+            audio_opts,
+            username,
+            user_id,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"import_from_mealdb crashed: {e}")
 
@@ -192,7 +202,7 @@ def import_from_mealdb_route(payload: dict = Body(...)) -> JSONResponse:
 def start_mealdb_import(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
     """
     Start a multi-step import job (Step 1 only for now).
-    Accepts {id, title} or legacy {id, name}. Does NOT change DB schema.
+    Accepts {id, title/name, audio?, username?, user_id?}. Does NOT change DB schema.
     Returns {job_id, progress}.
     """
     if not isinstance(payload, dict):
@@ -201,12 +211,23 @@ def start_mealdb_import(payload: Dict[str, Any] = Body(...)) -> JSONResponse:
     external_id = str(payload.get("id", "")).strip()
     supplied_title = str(payload.get("title") or payload.get("name") or "").strip()
     audio_opts = payload.get("audio") or {}
+    # NEW: carry creator identity (optional)
+    username = (payload.get("username") or "guest").strip()
+    user_id = payload.get("user_id")  # may be None/int/str
     if not external_id or not supplied_title:
-        raise HTTPException(status_code=400, detail="id and title (or name) are required")
+        raise HTTPException(status_code=400, detail="   id and title (or name) are required")
 
     job_id = create_job_id()
     # Create initial progress and launch the worker thread
-    start_mealdb_import_job(job_id, external_id, supplied_title, audio_opts)
+    # NEW: forward username & user_id to the job (import_jobs.py will be updated accordingly)
+    start_mealdb_import_job(
+        job_id,
+        external_id,
+        supplied_title,
+        audio_opts,
+        username,
+        user_id,
+    )
 
     # Return initial snapshot for the client
     prog = get_progress(job_id)

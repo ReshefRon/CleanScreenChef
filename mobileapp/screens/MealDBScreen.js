@@ -97,6 +97,8 @@ const [confirmNav, setConfirmNav] = useState({
   const startProcessing = useCallback(
     async (meal) => {
       if (!meal?.id || !meal?.name) return;
+      // Pull the logged-in username from navigation params (set at Login -> Home)
+      const username = (route?.params?.authorName && String(route.params.authorName).trim()) || "guest";
       const settings = route?.params?.settings || {};
       if (submitting) return;
       setSubmitting(true);
@@ -109,6 +111,7 @@ const [confirmNav, setConfirmNav] = useState({
           body: JSON.stringify({
             id: String(meal.id),
             name: meal.name,
+            username,
             // Use Settings passed from Home; keep safe fallbacks
             audio: {
               enabled: settings?.audio?.enabled ?? true,
