@@ -1,0 +1,16 @@
+{
+  "cli": { "version": ">= 14.0.0", "appVersionSource": "remote" },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal",
+      "android": { "buildType": "apk" },
+      "env": {
+        "NODE_ENV": "development",
+        "NPM_CONFIG_LEGACY_PEER_DEPS": "true",
+        "EXPO_PUBLIC_API_BASE_URL": "http://192.168.1.149:9000",
+        "EXPO_PUBLIC_VOICE_ENABLED": "true"
+      }
+    }
+  }
+}

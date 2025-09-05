@@ -4,6 +4,7 @@
 /mobileapp/node_modules/
 node_modules/
 bower_components/
+/mobileapp/android/
 
 # Logs
 npm-debug.log*
@@ -105,3 +106,5 @@ Thumbs.db
 *.swp
 *.swo
 *.orig
+
+users.json
