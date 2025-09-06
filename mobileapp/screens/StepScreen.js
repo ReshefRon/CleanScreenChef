@@ -15,6 +15,9 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import RandomLoader from "../components/RandomLoader";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import VoiceNuxModal from "../components/VoiceNuxModal";
+import VoicePermissionModal from "../components/VoicePermissionModal";
 
 import {
   configureAudioOnce,
@@ -25,13 +28,19 @@ import {
 } from "../lib/audio";
 
 let useKeepAwake = () => {};
-try { ({ useKeepAwake } = require("expo-keep-awake")); } catch {}
+try {
+  ({ useKeepAwake } = require("expo-keep-awake"));
+} catch {}
 
 let useSafeAreaInsets = () => ({ top: 0, bottom: 0, left: 0, right: 0 });
-try { ({ useSafeAreaInsets } = require("react-native-safe-area-context")); } catch {}
+try {
+  ({ useSafeAreaInsets } = require("react-native-safe-area-context"));
+} catch {}
 
 let ExpoImage;
-try { ExpoImage = require("expo-image").Image; } catch {}
+try {
+  ExpoImage = require("expo-image").Image;
+} catch {}
 const Image = ExpoImage ?? RNImage;
 
 import {
@@ -47,13 +56,6 @@ let ExpoSpeechRecognitionModule = null;
 try {
   ({ ExpoSpeechRecognitionModule } = require("expo-speech-recognition"));
 } catch {}
-
-// EventEmitter for expo modules (needed for voice subscriptions)
-let EventEmitter = null;
-try {
-  ({ EventEmitter } = require("expo-modules-core"));
-} catch {}
-
 
 import { useFocusEffect } from "@react-navigation/native";
 
@@ -73,19 +75,30 @@ const DEFAULT_LOCALE = "en-US";
 const CMD_DEBOUNCE_MS = 800;
 const haptic = () => Vibration.vibrate(15);
 const toCmd = (s) => (s || "").trim().toLowerCase();
-const SHOW_STT_DEBUG = true; // set to false to hide on-screen STT overlay
+const SHOW_STT_DEBUG = true; // set false to hide on-screen STT overlay (dev only)
 
-// ---- Mic permission ----
-const ensureMicPermission = async () => {
-  try {
-    if (!ExpoSpeechRecognitionModule) return false;
-    const cur = await ExpoSpeechRecognitionModule.getPermissionsAsync?.();
-    if (cur?.status === "granted") return true;
-    const res = await ExpoSpeechRecognitionModule.requestPermissionsAsync?.();
-    return res?.status === "granted";
-  } catch (e) {
-    console.warn(`${LOG_TAG} mic permission`, e);
-    return false;
+// Only allow these phrases. While playing -> only "stop".
+const normalizePhrase = (s) =>
+  (s ?? "")
+    .toLowerCase()
+    .replace(/[^\w\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+/**
+ * Returns canonical command or null.
+ * When isPlaying: only "stop" allowed.
+ * When !isPlaying: only "play", "go back", "go next" allowed.
+ * Canonicals: "play" | "stop" | "back" | "next"
+ */
+const commandFromPhrase = (phrase, isPlaying) => {
+  const p = normalizePhrase(phrase);
+  if (isPlaying) {
+    return p === "stop" ? "stop" : null;
+  } else {
+    if (p === "play") return "play";
+    if (p === "go back") return "back";
+    if (p === "go next") return "next";
+    return null;
   }
 };
 
@@ -102,23 +115,49 @@ export default function StepScreen({ route, navigation }) {
 
   // Track playing state so voice "play"/"stop" behaves nicely too
   const [isPlaying, setIsPlaying] = React.useState(false);
+  const isPlayingRef = React.useRef(false);
+  React.useEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
 
-  // Voice refs
+  // Voice refs & state
   const lastCmdAtRef = React.useRef(0);
   const subsRef = React.useRef([]);
   const voiceActiveRef = React.useRef(false);
   const handleCommandRef = React.useRef(() => {});
-  const [stt, setStt] = React.useState({ listening: false, lastPartial: "", lastFinal: "", lastCmd: "" });
+  const [stt, setStt] = React.useState({
+    listening: false,
+    lastPartial: "",
+    lastFinal: "",
+    lastCmd: "",
+    lastFiltered: "",
+  });
+
+  // User preference & NUX/permission
+  const [voiceEnabled, setVoiceEnabled] = React.useState(false);
+  const [voiceNuxSeen, setVoiceNuxSeen] = React.useState(false);
+  const [showNux, setShowNux] = React.useState(false);
+  const [nuxMode, setNuxMode] = React.useState("explain"); // "explain" | "info"
+  const [showPerm, setShowPerm] = React.useState(false);
+  const [permBlocked, setPermBlocked] = React.useState(false);
 
   // Configure audio mode once (respect silent mode; do not auto-play)
-  React.useEffect(() => { configureAudioOnce(); }, []);
+  React.useEffect(() => {
+    configureAudioOnce();
+  }, []);
 
-  // Optional stack header back; feel free to remove if you prefer only the floating back button.
+  // Optional stack header back
   React.useLayoutEffect(() => {
     navigation.setOptions({
       title: title || "Recipe",
       headerLeft: () => (
-        <Pressable onPress={async () => { await stopAndUnloadCurrent(100); navigation.goBack(); }} hitSlop={8}>
+        <Pressable
+          onPress={async () => {
+            await stopAndUnloadCurrent(100);
+            navigation.goBack();
+          }}
+          hitSlop={8}
+        >
           <Text style={{ fontSize: 16 }}>‹ Recipes</Text>
         </Pressable>
       ),
@@ -142,7 +181,9 @@ export default function StepScreen({ route, navigation }) {
         setLoading(false);
       }
     })();
-    return () => { mounted = false; };
+    return () => {
+      mounted = false;
+    };
   }, [recipeUrl]);
 
   // Clamp index when slides change
@@ -168,7 +209,7 @@ export default function StepScreen({ route, navigation }) {
   const isLast = slides ? idx === slides.length - 1 : true;
 
   const doPlay = React.useCallback(async () => {
-    if (!audioUri || isPlaying) return;
+    if (!audioUri || isPlayingRef.current) return;
     try {
       setIsPlaying(true);
       await playOnce(audioUri);
@@ -177,109 +218,186 @@ export default function StepScreen({ route, navigation }) {
     } finally {
       setIsPlaying(false);
     }
-  }, [audioUri, isPlaying]);
+  }, [audioUri]);
 
   const doStop = React.useCallback(async () => {
-    if (!isPlaying) return;
+    if (!isPlayingRef.current) return;
     try {
       await stopAndUnloadCurrent(120);
     } catch {}
     setIsPlaying(false);
-  }, [isPlaying]);
+  }, []);
 
   // Move between steps: stop audio first, then switch index
-  const go = React.useCallback(async (delta) => {
-    await stopAndUnloadCurrent(100);
-    setIsPlaying(false);
-    setIdx((i) => {
-      const n = slides?.length || 1;
-      return Math.max(0, Math.min(i + delta, n - 1));
-    });
-  }, [slides]);
+  const go = React.useCallback(
+    async (delta) => {
+      await stopAndUnloadCurrent(100);
+      setIsPlaying(false);
+      setIdx((i) => {
+        const n = slides?.length || 1;
+        return Math.max(0, Math.min(i + delta, n - 1));
+      });
+    },
+    [slides]
+  );
 
   // ---- Voice: handle 4 commands with debounce ----
-  const handleCommand = React.useCallback(async (cmdRaw) => {
-    if (!cmdRaw) return;
-    const now = Date.now();
-    if (now - lastCmdAtRef.current < CMD_DEBOUNCE_MS) return;
-    lastCmdAtRef.current = now;
+  const handleCommand = React.useCallback(
+    async (cmdRaw) => {
+      if (!cmdRaw) return;
+      const now = Date.now();
+      if (now - lastCmdAtRef.current < CMD_DEBOUNCE_MS) return;
+      lastCmdAtRef.current = now;
 
-    const cmd = toCmd(cmdRaw);
-    if (cmd === "next") {
-      if (!isLast) {
-        await go(1);
-        haptic();
-        setStt((s) => ({ ...s, lastCmd: "next" }));
+      const cmd = toCmd(cmdRaw); // expects canonical: "next" | "back" | "play" | "stop"
+      if (cmd === "next") {
+        if (!isLast) {
+          await go(1);
+          haptic();
+          setStt((s) => ({ ...s, lastCmd: "next" }));
+        }
+        return;
       }
-      return;
-    }
-    if (cmd === "back") {
-      if (!isFirst) {
-        await go(-1);
-        haptic();
-        setStt((s) => ({ ...s, lastCmd: "back" }));
+      if (cmd === "back") {
+        if (!isFirst) {
+          await go(-1);
+          haptic();
+          setStt((s) => ({ ...s, lastCmd: "back" }));
+        }
+        return;
       }
-      return;
-    }
-    if (cmd === "play") {
-      if (!isPlaying && audioUri) {
-        await doPlay();
-        haptic();
-        setStt((s) => ({ ...s, lastCmd: "play" }));
+      if (cmd === "play") {
+        if (!isPlayingRef.current && audioUri) {
+          await doPlay();
+          haptic();
+          setStt((s) => ({ ...s, lastCmd: "play" }));
+        }
+        return;
       }
-      return;
-    }
-    if (cmd === "stop") {
-      if (isPlaying) {
-        await doStop();
-        haptic();
-        setStt((s) => ({ ...s, lastCmd: "stop" }));
+      if (cmd === "stop") {
+        if (isPlayingRef.current) {
+          await doStop();
+          haptic();
+          setStt((s) => ({ ...s, lastCmd: "stop" }));
+        }
+        return;
       }
-      return;
-    }
-    // ignore anything else
-  }, [isFirst, isLast, isPlaying, audioUri, go, doPlay, doStop]);
+      // ignore anything else
+    },
+    [isFirst, isLast, audioUri, go, doPlay, doStop]
+  );
 
   // Always keep a fresh pointer for the listener to call
   React.useEffect(() => {
     handleCommandRef.current = handleCommand;
   }, [handleCommand]);
 
+  // ----- AsyncStorage helpers (inside component) -----
+  const AS_KEYS = {
+    VOICE_ENABLED: "VOICE_ENABLED", // "1" | "0"
+    VOICE_NUX_SEEN: "VOICE_NUX_SEEN", // "1" | "0"
+  };
+
+  const readVoiceFlags = React.useCallback(async () => {
+    try {
+      const entries = await AsyncStorage.multiGet([
+        AS_KEYS.VOICE_ENABLED,
+        AS_KEYS.VOICE_NUX_SEEN,
+      ]);
+      const map = Object.fromEntries(entries || []);
+      return {
+        voiceEnabled: map[AS_KEYS.VOICE_ENABLED] === "1",
+        voiceNuxSeen: map[AS_KEYS.VOICE_NUX_SEEN] === "1",
+      };
+    } catch {
+      return { voiceEnabled: false, voiceNuxSeen: false };
+    }
+  }, []);
+
+  const setVoiceEnabledFlag = React.useCallback(async (on) => {
+    setVoiceEnabled(!!on);
+    try {
+      await AsyncStorage.setItem(AS_KEYS.VOICE_ENABLED, on ? "1" : "0");
+    } catch {}
+  }, []);
+
+  const markNuxSeen = React.useCallback(async () => {
+    setVoiceNuxSeen(true);
+    try {
+      await AsyncStorage.setItem(AS_KEYS.VOICE_NUX_SEEN, "1");
+    } catch {}
+  }, []);
+
   // ---- Voice lifecycle: start/stop on screen focus ----
   const startVoice = React.useCallback(async () => {
     if (!ExpoSpeechRecognitionModule || voiceActiveRef.current) return;
     try {
-      // Subscribe directly on the native module (no "onResult"/"onError" prefixes)
-      const subAudioStart = ExpoSpeechRecognitionModule.addListener?.("audiostart", () => {
-        console.log(`${LOG_TAG} audiostart`);
-        setStt((s) => ({ ...s, listening: true }));
-      });
-      const subAudioEnd = ExpoSpeechRecognitionModule.addListener?.("audioend", () => {
-        console.log(`${LOG_TAG} audioend`);
-        setStt((s) => ({ ...s, listening: false }));
-      });
-      const subResult = ExpoSpeechRecognitionModule.addListener?.("result", (evt) => {
-        console.log(LOG_TAG, "result evt=", evt);
-        const value =
-          evt?.results?.[0]?.transcript ??
-          evt?.transcript ??
-          evt?.value ??
-          (Array.isArray(evt?.results) ? evt.results.join(" ") : "");
-        const isFinal = !!(evt?.isFinal ?? evt?.final ?? evt?.results?.[0]?.isFinal);
-        if (isFinal) {
-          setStt((s) => ({ ...s, lastFinal: String(value || ""), lastPartial: "" }));
-        } else {
-          setStt((s) => ({ ...s, lastPartial: String(value || "") }));
+      const subAudioStart = ExpoSpeechRecognitionModule.addListener?.(
+        "audiostart",
+        () => {
+          console.log(`${LOG_TAG} audiostart`);
+          setStt((s) => ({ ...s, listening: true }));
         }
-        // Use the freshest handler (no re-subscribe on every render)
-        handleCommandRef.current?.(value);
-      });
-      const subError = ExpoSpeechRecognitionModule.addListener?.("error", (err) => {
-        console.warn(`${LOG_TAG} voice error`, err);
-      });
+      );
+      const subAudioEnd = ExpoSpeechRecognitionModule.addListener?.(
+        "audioend",
+        () => {
+          console.log(`${LOG_TAG} audioend`);
+          setStt((s) => ({ ...s, listening: false }));
+        }
+      );
+      const subResult = ExpoSpeechRecognitionModule.addListener?.(
+        "result",
+        (evt) => {
+          // Raw transcript (partial or final)
+          const raw =
+            evt?.results?.[0]?.transcript ??
+            evt?.transcript ??
+            evt?.value ??
+            (Array.isArray(evt?.results) ? evt.results.join(" ") : "");
+          const phrase = normalizePhrase(raw);
+          const isFinal =
+            !!(evt?.isFinal ?? evt?.final ?? evt?.results?.[0]?.isFinal);
+
+          // Allow only our 4 phrases based on current playing state
+          const canonical = commandFromPhrase(phrase, isPlayingRef.current);
+          if (!canonical) {
+            setStt((s) => ({
+              ...s,
+              lastFiltered: "not in allowlist",
+              lastPartial: isFinal ? "" : phrase,
+            }));
+            return;
+          }
+
+          // Debug overlay updates
+          if (isFinal) {
+            setStt((s) => ({
+              ...s,
+              lastFinal: String(phrase || ""),
+              lastPartial: "",
+              lastFiltered: "",
+            }));
+            // Dispatch only on final result
+            handleCommandRef.current?.(canonical);
+          } else {
+            setStt((s) => ({
+              ...s,
+              lastPartial: String(phrase || ""),
+              lastFiltered: "",
+            }));
+          }
+        }
+      );
+      const subError = ExpoSpeechRecognitionModule.addListener?.(
+        "error",
+        (err) => {
+          console.warn(`${LOG_TAG} voice error`, err);
+        }
+      );
       subsRef.current = [subAudioStart, subAudioEnd, subResult, subError];
 
-      // Start recognition (this should trigger the OS mic indicator)
+      // Start recognition (should trigger OS mic indicator)
       ExpoSpeechRecognitionModule.start?.({
         lang: DEFAULT_LOCALE,
         interimResults: true,
@@ -287,11 +405,11 @@ export default function StepScreen({ route, navigation }) {
       });
 
       voiceActiveRef.current = true;
-       console.log(`${LOG_TAG} voice started`);
+      console.log(`${LOG_TAG} voice started`);
     } catch (e) {
       console.warn(`${LOG_TAG} startVoice failed`, e);
     }
-  }, [handleCommand]);
+  }, []);
 
   const stopVoice = React.useCallback(async () => {
     if (!ExpoSpeechRecognitionModule) return;
@@ -304,17 +422,42 @@ export default function StepScreen({ route, navigation }) {
     subsRef.current = [];
     voiceActiveRef.current = false;
     setStt((s) => ({ ...s, listening: false }));
-     console.log(`${LOG_TAG} voice stopped`);
+    console.log(`${LOG_TAG} voice stopped`);
   }, []);
 
+  // Ask via modals rather than auto-prompting
   useFocusEffect(
     React.useCallback(() => {
       let cancelled = false;
       (async () => {
-        // Ask mic permission on enter, then start listening if granted
-        const granted = await ensureMicPermission();
-        if (!granted || cancelled) return;
-        await startVoice();
+        // 1) load app flags (voiceEnabled/voiceNuxSeen)
+        const flags = await readVoiceFlags();
+        if (cancelled) return;
+        setVoiceEnabled(flags.voiceEnabled);
+        setVoiceNuxSeen(flags.voiceNuxSeen);
+
+        // 2) check OS mic permission
+        const perm = await ExpoSpeechRecognitionModule?.getPermissionsAsync?.();
+        if (cancelled) return;
+        const granted = perm?.status === "granted";
+
+        if (!granted) {
+          // First modal: explain + "Turn on voice"
+          setNuxMode("explain");
+          setShowNux(true);
+          return;
+        }
+
+        if (!flags.voiceNuxSeen) {
+          // Show tips once when permission already granted
+          setNuxMode("info");
+          setShowNux(true);
+        }
+
+        // Only start listening if user preference is enabled
+        if (flags.voiceEnabled && granted) {
+          await startVoice();
+        }
       })();
 
       // On blur/unmount: stop recognition and audio (do not change slides)
@@ -324,21 +467,79 @@ export default function StepScreen({ route, navigation }) {
         stopAllAudio?.().catch?.(() => {});
         setIsPlaying(false);
       };
-    }, []) // run once per focus; avoids start/stop loops on re-renders
+    }, [readVoiceFlags, startVoice, stopVoice])
   );
 
+  // ----- NUX actions -----
+  const onNuxClose = React.useCallback(async () => {
+    if (nuxMode === "info") await markNuxSeen();
+    setShowNux(false);
+  }, [nuxMode, markNuxSeen]);
+
+  const onNuxTurnOnVoice = React.useCallback(() => {
+    setShowNux(false);
+    setPermBlocked(false);
+    setShowPerm(true);
+  }, []);
+
+  // ----- Permission modal actions -----
+  const requestAndStartVoice = React.useCallback(async () => {
+    try {
+      const cur = await ExpoSpeechRecognitionModule?.getPermissionsAsync?.();
+      if (cur?.status === "granted") {
+        await setVoiceEnabledFlag(true);
+        await markNuxSeen();
+        setShowPerm(false);
+        setShowNux(false);
+        await startVoice();
+        return;
+      }
+      const res = await ExpoSpeechRecognitionModule?.requestPermissionsAsync?.();
+      if (res?.status === "granted") {
+        await setVoiceEnabledFlag(true);
+        await markNuxSeen();
+        setShowPerm(false);
+        setShowNux(false);
+        await startVoice();
+      } else {
+        const again = await ExpoSpeechRecognitionModule?.getPermissionsAsync?.();
+        const canAskAgain = again?.canAskAgain ?? true;
+        setPermBlocked(!canAskAgain);
+        setShowPerm(!canAskAgain); // keep modal open if blocked, offering system settings
+        await setVoiceEnabledFlag(false);
+      }
+    } catch {
+      await setVoiceEnabledFlag(false);
+    }
+  }, [startVoice, setVoiceEnabledFlag, markNuxSeen]);
+
+  const onPermCancel = React.useCallback(() => {
+    setShowPerm(false);
+  }, []);
+  const onPermAllow = React.useCallback(async () => {
+    await requestAndStartVoice();
+  }, [requestAndStartVoice]);
+
+  // ---------- Renders ----------
   if (loading) {
     return (
       <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
-        <RandomLoader/>
+        <RandomLoader />
       </View>
     );
   }
 
   if (!slides || !slides.length) {
     return (
-      <View style={[styles.page, { alignItems: "center", justifyContent: "center", padding: 24 }]}>
-        <Text style={{ textAlign: "center", color: "#666" }}>Recipe data is unavailable.</Text>
+      <View
+        style={[
+          styles.page,
+          { alignItems: "center", justifyContent: "center", padding: 24 },
+        ]}
+      >
+        <Text style={{ textAlign: "center", color: "#666" }}>
+          Recipe data is unavailable.
+        </Text>
       </View>
     );
   }
@@ -350,12 +551,18 @@ export default function StepScreen({ route, navigation }) {
     <View style={[styles.page, { paddingTop: insets.top + 8 }]}>
       {/* Floating back button (top-left, more transparent) */}
       <Pressable
-        onPress={async () => { await stopAndUnloadCurrent(100); navigation?.goBack?.(); }}
+        onPress={async () => {
+          await stopAndUnloadCurrent(100);
+          navigation?.goBack?.();
+        }}
         accessibilityLabel="Back to recipes"
         hitSlop={10}
         style={({ pressed }) => [
           styles.backFloating,
-          { backgroundColor: `rgba(0,0,0,${pressed ? 0.12 : 0.08})`, top: insets.top + 10 },
+          {
+            backgroundColor: `rgba(0,0,0,${pressed ? 0.12 : 0.08})`,
+            top: insets.top + 10,
+          },
         ]}
       >
         <Ionicons name="chevron-back" size={20} color="rgba(0,0,0,0.7)" />
@@ -400,8 +607,14 @@ export default function StepScreen({ route, navigation }) {
         {SHOW_STT_DEBUG && (
           <View style={[styles.debugOverlay, { top: insets.top + 48 }]}>
             <Text style={styles.debugText}>
-              🎙 {stt.listening ? "listening" : "idle"}{stt.lastCmd ? `  → cmd: ${stt.lastCmd}` : ""}
+              🎙 {stt.listening ? "listening" : "idle"}
+              {stt.lastCmd ? `  → cmd: ${stt.lastCmd}` : ""}
             </Text>
+            {stt.lastFiltered ? (
+              <Text style={styles.debugText} numberOfLines={1}>
+                ✖ {stt.lastFiltered}
+              </Text>
+            ) : null}
             {stt.lastPartial ? (
               <Text style={styles.debugText} numberOfLines={1}>
                 · partial: {stt.lastPartial}
@@ -414,12 +627,9 @@ export default function StepScreen({ route, navigation }) {
             ) : null}
           </View>
         )}
+
         <View style={styles.textWrap}>
-          <Pressable
-            onPress={doPlay}
-            onLongPress={doStop} // emergency stop
-            hitSlop={8}
-          >
+          <Pressable onPress={doPlay} onLongPress={doStop} hitSlop={8}>
             <Text
               style={styles.actionText}
               numberOfLines={3}
@@ -441,11 +651,32 @@ export default function StepScreen({ route, navigation }) {
           />
         </View>
 
-        {/* Step counter inside the bottom band, raised above Android system buttons */}
-        <View pointerEvents="none" style={[styles.bottomCounter, { bottom: 16 + insets.bottom }]}>
-          <Text style={styles.bottomCounterText}>{idx + 1}/{slides.length}</Text>
+        {/* Step counter inside the bottom band */}
+        <View
+          pointerEvents="none"
+          style={[styles.bottomCounter, { bottom: 16 + insets.bottom }]}
+        >
+          <Text style={styles.bottomCounterText}>
+            {idx + 1}/{slides.length}
+          </Text>
         </View>
       </View>
+
+      {/* Voice NUX (tips) */}
+      <VoiceNuxModal
+        visible={showNux}
+        mode={nuxMode} // "explain" | "info"
+        onClose={onNuxClose}
+        onTurnOnVoice={onNuxTurnOnVoice}
+      />
+
+      {/* Voice permission confirm before OS prompt */}
+      <VoicePermissionModal
+        visible={showPerm}
+        blockedPermanently={permBlocked}
+        onCancel={() => setShowPerm(false)}
+        onAllow={onPermAllow}
+      />
     </View>
   );
 }
@@ -462,9 +693,9 @@ function TopIngredients({ tiles, height }) {
     return <View style={{ height }} />;
   }
 
-  const GAP_H = 16;   // horizontal gap between columns
-  const PAD_H = 16;   // horizontal padding
-  const TOP_PAD = 6;  // minor inner margin at the top of the band
+  const GAP_H = 16; // horizontal gap between columns
+  const PAD_H = 16; // horizontal padding
+  const TOP_PAD = 6; // minor inner margin at the top of the band
   const ROW_GAP = 12; // vertical gap between rows
   const LABEL_H = 18; // estimated label height
 
@@ -481,7 +712,10 @@ function TopIngredients({ tiles, height }) {
 
   // Compute icon height so all rows + labels + gaps fit within "height"
   const innerH = height - TOP_PAD - (rowCount - 1) * ROW_GAP;
-  const availablePerRow = Math.max(1, Math.floor((innerH - rowCount * LABEL_H) / rowCount));
+  const availablePerRow = Math.max(
+    1,
+    Math.floor((innerH - rowCount * LABEL_H) / rowCount)
+  );
   const iconH = Math.floor(availablePerRow * 0.92); // small visual padding
 
   return (
@@ -553,10 +787,10 @@ const styles = StyleSheet.create({
     lineHeight: Math.round(ACTION_FS * 1.22),
   },
   imageWrap: {
-    flex: 1,                 // image fills remaining space after the text
+    flex: 1, // image fills remaining space after the text
     alignItems: "center",
     justifyContent: "center",
-    paddingBottom: 44,       // leaves visual space behind the counter
+    paddingBottom: 44, // leaves visual space behind the counter
   },
   image: {
     width: "92%",
@@ -615,6 +849,7 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "rgba(0,0,0,0.06)",
   },
+
   // STT debug overlay
   debugOverlay: {
     position: "absolute",
