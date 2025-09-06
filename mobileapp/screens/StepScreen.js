@@ -11,6 +11,7 @@ import {
   Pressable,
   Image as RNImage,
   Dimensions,
+  Vibration,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import RandomLoader from "../components/RandomLoader";
@@ -41,6 +42,21 @@ import {
   prefetchNeighbors,
 } from "../lib/recipeStep";
 
+// ---- Voice recognition (Expo) - safe optional import ----
+let ExpoSpeechRecognitionModule = null;
+try {
+  ({ ExpoSpeechRecognitionModule } = require("expo-speech-recognition"));
+} catch {}
+
+// EventEmitter for expo modules (needed for voice subscriptions)
+let EventEmitter = null;
+try {
+  ({ EventEmitter } = require("expo-modules-core"));
+} catch {}
+
+
+import { useFocusEffect } from "@react-navigation/native";
+
 // Fixed split: 30% (top ingredients), 70% (bottom action+image)
 const { width: W, height: H } = Dimensions.get("window");
 const H_TOP = Math.round(H * 0.30);
@@ -50,6 +66,28 @@ const H_BOTTOM = Math.round(H * 0.70);
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 const ACTION_FS = clamp(Math.round(W * 0.052), 18, 26); // ~22–24 on most phones
 const QTY_FS = clamp(Math.round(W * 0.038), 14, 18);    // ~15–16 on most phones
+
+// ---- Voice constants/helpers ----
+const LOG_TAG = "[StepScreen]";
+const DEFAULT_LOCALE = "en-US";
+const CMD_DEBOUNCE_MS = 800;
+const haptic = () => Vibration.vibrate(15);
+const toCmd = (s) => (s || "").trim().toLowerCase();
+const SHOW_STT_DEBUG = true; // set to false to hide on-screen STT overlay
+
+// ---- Mic permission ----
+const ensureMicPermission = async () => {
+  try {
+    if (!ExpoSpeechRecognitionModule) return false;
+    const cur = await ExpoSpeechRecognitionModule.getPermissionsAsync?.();
+    if (cur?.status === "granted") return true;
+    const res = await ExpoSpeechRecognitionModule.requestPermissionsAsync?.();
+    return res?.status === "granted";
+  } catch (e) {
+    console.warn(`${LOG_TAG} mic permission`, e);
+    return false;
+  }
+};
 
 export default function StepScreen({ route, navigation }) {
   useKeepAwake?.();
@@ -61,6 +99,16 @@ export default function StepScreen({ route, navigation }) {
   const [slides, setSlides] = React.useState(null);
   const [idx, setIdx] = React.useState(index);
   const [loading, setLoading] = React.useState(true);
+
+  // Track playing state so voice "play"/"stop" behaves nicely too
+  const [isPlaying, setIsPlaying] = React.useState(false);
+
+  // Voice refs
+  const lastCmdAtRef = React.useRef(0);
+  const subsRef = React.useRef([]);
+  const voiceActiveRef = React.useRef(false);
+  const handleCommandRef = React.useRef(() => {});
+  const [stt, setStt] = React.useState({ listening: false, lastPartial: "", lastFinal: "", lastCmd: "" });
 
   // Configure audio mode once (respect silent mode; do not auto-play)
   React.useEffect(() => { configureAudioOnce(); }, []);
@@ -113,14 +161,171 @@ export default function StepScreen({ route, navigation }) {
     }
   }, [idx, slides]);
 
+  // Audio helpers bound to current step
+  const step = slides?.[idx];
+  const audioUri = step?.audioUri;
+  const isFirst = idx === 0;
+  const isLast = slides ? idx === slides.length - 1 : true;
+
+  const doPlay = React.useCallback(async () => {
+    if (!audioUri || isPlaying) return;
+    try {
+      setIsPlaying(true);
+      await playOnce(audioUri);
+    } catch (e) {
+      // swallow
+    } finally {
+      setIsPlaying(false);
+    }
+  }, [audioUri, isPlaying]);
+
+  const doStop = React.useCallback(async () => {
+    if (!isPlaying) return;
+    try {
+      await stopAndUnloadCurrent(120);
+    } catch {}
+    setIsPlaying(false);
+  }, [isPlaying]);
+
   // Move between steps: stop audio first, then switch index
-  const go = async (delta) => {
+  const go = React.useCallback(async (delta) => {
     await stopAndUnloadCurrent(100);
+    setIsPlaying(false);
     setIdx((i) => {
       const n = slides?.length || 1;
       return Math.max(0, Math.min(i + delta, n - 1));
     });
-  };
+  }, [slides]);
+
+  // ---- Voice: handle 4 commands with debounce ----
+  const handleCommand = React.useCallback(async (cmdRaw) => {
+    if (!cmdRaw) return;
+    const now = Date.now();
+    if (now - lastCmdAtRef.current < CMD_DEBOUNCE_MS) return;
+    lastCmdAtRef.current = now;
+
+    const cmd = toCmd(cmdRaw);
+    if (cmd === "next") {
+      if (!isLast) {
+        await go(1);
+        haptic();
+        setStt((s) => ({ ...s, lastCmd: "next" }));
+      }
+      return;
+    }
+    if (cmd === "back") {
+      if (!isFirst) {
+        await go(-1);
+        haptic();
+        setStt((s) => ({ ...s, lastCmd: "back" }));
+      }
+      return;
+    }
+    if (cmd === "play") {
+      if (!isPlaying && audioUri) {
+        await doPlay();
+        haptic();
+        setStt((s) => ({ ...s, lastCmd: "play" }));
+      }
+      return;
+    }
+    if (cmd === "stop") {
+      if (isPlaying) {
+        await doStop();
+        haptic();
+        setStt((s) => ({ ...s, lastCmd: "stop" }));
+      }
+      return;
+    }
+    // ignore anything else
+  }, [isFirst, isLast, isPlaying, audioUri, go, doPlay, doStop]);
+
+  // Always keep a fresh pointer for the listener to call
+  React.useEffect(() => {
+    handleCommandRef.current = handleCommand;
+  }, [handleCommand]);
+
+  // ---- Voice lifecycle: start/stop on screen focus ----
+  const startVoice = React.useCallback(async () => {
+    if (!ExpoSpeechRecognitionModule || voiceActiveRef.current) return;
+    try {
+      // Subscribe directly on the native module (no "onResult"/"onError" prefixes)
+      const subAudioStart = ExpoSpeechRecognitionModule.addListener?.("audiostart", () => {
+        console.log(`${LOG_TAG} audiostart`);
+        setStt((s) => ({ ...s, listening: true }));
+      });
+      const subAudioEnd = ExpoSpeechRecognitionModule.addListener?.("audioend", () => {
+        console.log(`${LOG_TAG} audioend`);
+        setStt((s) => ({ ...s, listening: false }));
+      });
+      const subResult = ExpoSpeechRecognitionModule.addListener?.("result", (evt) => {
+        console.log(LOG_TAG, "result evt=", evt);
+        const value =
+          evt?.results?.[0]?.transcript ??
+          evt?.transcript ??
+          evt?.value ??
+          (Array.isArray(evt?.results) ? evt.results.join(" ") : "");
+        const isFinal = !!(evt?.isFinal ?? evt?.final ?? evt?.results?.[0]?.isFinal);
+        if (isFinal) {
+          setStt((s) => ({ ...s, lastFinal: String(value || ""), lastPartial: "" }));
+        } else {
+          setStt((s) => ({ ...s, lastPartial: String(value || "") }));
+        }
+        // Use the freshest handler (no re-subscribe on every render)
+        handleCommandRef.current?.(value);
+      });
+      const subError = ExpoSpeechRecognitionModule.addListener?.("error", (err) => {
+        console.warn(`${LOG_TAG} voice error`, err);
+      });
+      subsRef.current = [subAudioStart, subAudioEnd, subResult, subError];
+
+      // Start recognition (this should trigger the OS mic indicator)
+      ExpoSpeechRecognitionModule.start?.({
+        lang: DEFAULT_LOCALE,
+        interimResults: true,
+        continuous: true,
+      });
+
+      voiceActiveRef.current = true;
+       console.log(`${LOG_TAG} voice started`);
+    } catch (e) {
+      console.warn(`${LOG_TAG} startVoice failed`, e);
+    }
+  }, [handleCommand]);
+
+  const stopVoice = React.useCallback(async () => {
+    if (!ExpoSpeechRecognitionModule) return;
+    try {
+      ExpoSpeechRecognitionModule.stop?.();
+    } catch {}
+    try {
+      subsRef.current.forEach((s) => s?.remove?.());
+    } catch {}
+    subsRef.current = [];
+    voiceActiveRef.current = false;
+    setStt((s) => ({ ...s, listening: false }));
+     console.log(`${LOG_TAG} voice stopped`);
+  }, []);
+
+  useFocusEffect(
+    React.useCallback(() => {
+      let cancelled = false;
+      (async () => {
+        // Ask mic permission on enter, then start listening if granted
+        const granted = await ensureMicPermission();
+        if (!granted || cancelled) return;
+        await startVoice();
+      })();
+
+      // On blur/unmount: stop recognition and audio (do not change slides)
+      return () => {
+        cancelled = true;
+        stopVoice();
+        stopAllAudio?.().catch?.(() => {});
+        setIsPlaying(false);
+      };
+    }, []) // run once per focus; avoids start/stop loops on re-renders
+  );
 
   if (loading) {
     return (
@@ -138,9 +343,8 @@ export default function StepScreen({ route, navigation }) {
     );
   }
 
-  const step = slides[idx];
-  const isFirst = idx === 0;
-  const isLast = idx === slides.length - 1;
+  const isFirstStep = isFirst;
+  const isLastStep = isLast;
 
   return (
     <View style={[styles.page, { paddingTop: insets.top + 8 }]}>
@@ -158,7 +362,7 @@ export default function StepScreen({ route, navigation }) {
       </Pressable>
 
       {/* Floating nav arrows (hidden on first/last) */}
-      {!isFirst && (
+      {!isFirstStep && (
         <Pressable
           onPress={() => go(-1)}
           accessibilityLabel="Previous step"
@@ -172,7 +376,7 @@ export default function StepScreen({ route, navigation }) {
           <Ionicons name="chevron-back" size={20} color="rgba(0,0,0,0.7)" />
         </Pressable>
       )}
-      {!isLast && (
+      {!isLastStep && (
         <Pressable
           onPress={() => go(1)}
           accessibilityLabel="Next step"
@@ -192,12 +396,28 @@ export default function StepScreen({ route, navigation }) {
 
       {/* Bottom band (70%): action text (tap to play) + step image + counter */}
       <View style={[styles.bottomArea, { height: H_BOTTOM }]}>
+        {/* === STT DEBUG OVERLAY (dev) === */}
+        {SHOW_STT_DEBUG && (
+          <View style={[styles.debugOverlay, { top: insets.top + 48 }]}>
+            <Text style={styles.debugText}>
+              🎙 {stt.listening ? "listening" : "idle"}{stt.lastCmd ? `  → cmd: ${stt.lastCmd}` : ""}
+            </Text>
+            {stt.lastPartial ? (
+              <Text style={styles.debugText} numberOfLines={1}>
+                · partial: {stt.lastPartial}
+              </Text>
+            ) : null}
+            {stt.lastFinal ? (
+              <Text style={styles.debugText} numberOfLines={1}>
+                ✓ final: {stt.lastFinal}
+              </Text>
+            ) : null}
+          </View>
+        )}
         <View style={styles.textWrap}>
           <Pressable
-            onPress={async () => {
-              if (step?.audioUri) await playOnce(step.audioUri);
-            }}
-            onLongPress={() => stopAndUnloadCurrent(120)} // optional emergency stop
+            onPress={doPlay}
+            onLongPress={doStop} // emergency stop
             hitSlop={8}
           >
             <Text
@@ -395,4 +615,16 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: "rgba(0,0,0,0.06)",
   },
+  // STT debug overlay
+  debugOverlay: {
+    position: "absolute",
+    right: 8,
+    zIndex: 20,
+    backgroundColor: "rgba(0,0,0,0.6)",
+    paddingHorizontal: 8,
+    paddingVertical: 6,
+    borderRadius: 8,
+    maxWidth: Math.round(W * 0.7),
+  },
+  debugText: { color: "#fff", fontSize: 12 },
 });

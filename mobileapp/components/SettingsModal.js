@@ -9,9 +9,17 @@ import {
   Switch,
   Pressable,
   FlatList,
+  AppState,
+  Linking,
 } from "react-native";
 import Slider from "@react-native-community/slider";
 import theme from "../theme";
+
+// Voice permission module (safe optional import)
+let ExpoSpeechRecognitionModule = null;
+try {
+  ({ ExpoSpeechRecognitionModule } = require("expo-speech-recognition"));
+} catch {}
 
 const VOICE_OPTIONS = [
   { id: "female_1", label: "Jenny", gender: "female" },
@@ -37,6 +45,66 @@ export default function SettingsModal({
     ref[keys[keys.length - 1]] = v;
     onChange?.(next);
   };
+
+  // ---------- Microphone permission sync ----------
+  // System-level mic permission snapshot (for display / decisions)
+  const [micGranted, setMicGranted] = React.useState(false);
+
+  const refreshMicPermission = React.useCallback(async () => {
+    try {
+      const cur = await ExpoSpeechRecognitionModule?.getPermissionsAsync?.();
+      setMicGranted(cur?.status === "granted");
+    } catch {
+      setMicGranted(false);
+    }
+  }, []);
+
+  // On modal open and when app returns to foreground, refresh system permission
+  React.useEffect(() => {
+    let mounted = true;
+    if (visible) {
+      refreshMicPermission();
+    }
+    const sub = AppState.addEventListener?.("change", (s) => {
+      if (s === "active" && mounted && visible) {
+        refreshMicPermission();
+      }
+    });
+    return () => {
+      mounted = false;
+      sub?.remove?.();
+    };
+  }, [visible, refreshMicPermission]);
+
+  // Toggle handler that requests system permission when turning ON
+  const onToggleMic = React.useCallback(async (v) => {
+    if (v) {
+      try {
+        const cur = await ExpoSpeechRecognitionModule?.getPermissionsAsync?.();
+        if (cur?.status === "granted") {
+          set("permissions.microphone", true);
+          setMicGranted(true);
+          return;
+        }
+        const res = await ExpoSpeechRecognitionModule?.requestPermissionsAsync?.();
+        if (res?.status === "granted") {
+          set("permissions.microphone", true);
+          setMicGranted(true);
+        } else {
+          // stay OFF; optionally offer to open system settings
+          set("permissions.microphone", false);
+          setMicGranted(false);
+          // Linking.openSettings?.(); // enable if you want to deep-link to Settings
+        }
+      } catch {
+        set("permissions.microphone", false);
+        setMicGranted(false);
+      }
+    } else {
+      // OFF just means "do not use mic" app-side; cannot revoke system permission here.
+      set("permissions.microphone", false);
+    }
+  }, [set]);
 
   const renderVoiceOption = ({ item }) => {
     const selected = value?.audio?.voice === item.id;
@@ -132,12 +200,15 @@ export default function SettingsModal({
             <View style={styles.rowText}>
               <Text style={styles.rowTitle}>Microphone</Text>
               <Text style={styles.rowSub}>
-                Enable voice input (push-to-talk).
+                Enable voice control (StepScreen).
+                {micGranted
+                  ? " (System: granted)"
+                  : " (System: not granted)"}
               </Text>
             </View>
             <Switch
               value={!!value?.permissions?.microphone}
-              onValueChange={(v) => set("permissions.microphone", v)}
+              onValueChange={onToggleMic}
             />
           </View>
         </View>
