@@ -25,6 +25,14 @@ export default function VoicePermissionModal({
   onAllow,                     // Fired on "Allow" (parent should call requestPermissionsAsync)
   onOpenSettings,              // Optional; fallback to Linking.openSettings if not provided
 }) {
+
+  // When permission prompts are blocked, guide the user straight to OS settings.
+  // Otherwise, we show the normal "Allow" confirmation.
+  const titleText = blockedPermanently ? "Open app permissions" : "Allow microphone?";
+  const bodyText = blockedPermanently
+    ? "Microphone permission is currently blocked by the system. Open settings and enable the Microphone for this app."
+    : "We’ll ask the system for mic access now.";
+
   const handleOpenSettings = async () => {
     try {
       if (onOpenSettings) {
@@ -39,10 +47,8 @@ export default function VoicePermissionModal({
     <Modal visible={visible} animationType="fade" transparent>
       <View style={styles.backdrop}>
         <View style={styles.card}>
-          <Text style={styles.title}>Allow microphone?</Text>
-          <Text style={styles.body}>
-            We’ll ask the system for mic access now.
-          </Text>
+          <Text style={styles.title}>{titleText}</Text>
+          <Text style={styles.body}>{bodyText}</Text>
 
           <View style={styles.actions}>
             <TouchableOpacity onPress={onCancel} style={[styles.btn, styles.btnGhost]}>

@@ -16,9 +16,8 @@ export default function VoiceNuxModal({
         <View style={styles.sheet}>
           <Text style={styles.title}>Try hands-free</Text>
           <Text style={styles.body}>
-            You can use 4 voice commands on this screen:{"\n"}
+            You can use 3 voice commands on this screen:{"\n"}
             • <Text style={styles.bold}>Play</Text> – read the current step{"\n"}
-            • <Text style={styles.bold}>Stop</Text> – stop reading{"\n"}
             • <Text style={styles.bold}>Go back</Text> – previous step{"\n"}
             • <Text style={styles.bold}>Go next</Text> – next step{"\n"}
           </Text>

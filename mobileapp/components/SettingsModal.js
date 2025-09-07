@@ -10,10 +10,12 @@ import {
   Pressable,
   FlatList,
   AppState,
+  Platform,
   Linking,
 } from "react-native";
 import Slider from "@react-native-community/slider";
 import theme from "../theme";
+import { Ionicons } from "@expo/vector-icons";
 
 // Voice permission module (safe optional import)
 let ExpoSpeechRecognitionModule = null;
@@ -49,6 +51,7 @@ export default function SettingsModal({
   // ---------- Microphone permission sync ----------
   // System-level mic permission snapshot (for display / decisions)
   const [micGranted, setMicGranted] = React.useState(false);
+  const [showGuide, setShowGuide] = React.useState(false); // controls the instruction modal
 
   const refreshMicPermission = React.useCallback(async () => {
     try {
@@ -76,7 +79,9 @@ export default function SettingsModal({
     };
   }, [visible, refreshMicPermission]);
 
-  // Toggle handler that requests system permission when turning ON
+  // Toggle handler:
+  // - Turning ON: request OS mic permission if needed
+  // - Turning OFF: disable app-side usage AND (if currently granted by OS) deep-link to Settings
   const onToggleMic = React.useCallback(async (v) => {
     if (v) {
       try {
@@ -101,10 +106,23 @@ export default function SettingsModal({
         setMicGranted(false);
       }
     } else {
-      // OFF just means "do not use mic" app-side; cannot revoke system permission here.
+      // OFF: disable app-side usage immediately
       set("permissions.microphone", false);
+      // If the OS permission is currently granted, take the user straight to Settings
+      // so they can revoke it. We also rely on AppState 'active' refresh to re-sync state.
+      try {
+        if (micGranted) {
+          await Linking.openSettings?.();
+        }
+      } catch {}
     }
-  }, [set]);
+ }, [set, micGranted, refreshMicPermission]);
+
+ 
+// Helper: open app settings (works on both iOS & Android)
+  const openSettings = React.useCallback(async () => {
+    try { await Linking.openSettings?.(); } catch {}
+  }, []);
 
   const renderVoiceOption = ({ item }) => {
     const selected = value?.audio?.voice === item.id;
@@ -198,19 +216,72 @@ export default function SettingsModal({
 
           <View style={styles.row}>
             <View style={styles.rowText}>
-              <Text style={styles.rowTitle}>Microphone</Text>
-              <Text style={styles.rowSub}>
-                Enable voice control (StepScreen).
-                {micGranted
-                  ? " (System: granted)"
-                  : " (System: not granted)"}
-              </Text>
+              <View style={styles.titleWithIcon}>
+                <Text style={styles.rowTitle}>Microphone</Text>
+                {/* Info icon opens a step-by-step guide for revoking mic permission */}
+                {value?.permissions?.microphone ? (
+                  <Pressable
+                    onPress={() => setShowGuide(true)}
+                    hitSlop={8}
+                    style={styles.infoIcon}
+                    accessibilityLabel="How to revoke microphone permission"
+                  >
+                    <Ionicons name="information-circle-outline" size={18} color="#666" />
+                  </Pressable>
+                ) : null}
+              </View>
+              <Text style={styles.rowSub}>Enable voice control (StepScreen).</Text>
+              {value?.permissions?.microphone && (
+                <Text style={[styles.rowSub, { fontStyle: "italic", color: "#666" }]}>
+                  Turning OFF will open system settings to revoke access.
+                </Text>
+              )}
             </View>
             <Switch
               value={!!value?.permissions?.microphone}
               onValueChange={onToggleMic}
             />
           </View>
+
+          {/* Step-by-step guide modal (shows only when user taps the info icon) */}
+          <Modal
+            visible={showGuide}
+            transparent
+            animationType="fade"
+            onRequestClose={() => setShowGuide(false)}
+          >
+            <View style={styles.modalBackdrop}>
+              <View style={styles.modalCard}>
+                <Text style={styles.modalTitle}>Revoke Microphone Access</Text>
+                <View style={styles.stepItem}>
+                  <Text style={styles.stepIndex}>1.</Text>
+                  <Text style={styles.stepText}>Enter <Text style={styles.stepStrong}>Permissions</Text></Text>
+                </View>
+                <View style={styles.stepItem}>
+                  <Text style={styles.stepIndex}>2.</Text>
+                  <Text style={styles.stepText}>Select <Text style={styles.stepStrong}>Microphone</Text></Text>
+                </View>
+                <View style={styles.stepItem}>
+                  <Text style={styles.stepIndex}>3.</Text>
+                  <Text style={styles.stepText}>Choose <Text style={styles.stepStrong}>Don’t allow</Text></Text>
+                </View>
+                <View style={styles.stepItem}>
+                  <Text style={styles.stepIndex}>4.</Text>
+                  <Text style={styles.stepText}>Return to the app</Text>
+                </View>
+                <View style={styles.modalButtons}>
+                  <Pressable onPress={() => setShowGuide(false)} style={[styles.btn, styles.btnGhost]}>
+                    <Text style={styles.btnGhostText}>Close</Text>
+                  </Pressable>
+                  <Pressable onPress={openSettings} style={[styles.btn, styles.btnPrimary]}>
+                    <Text style={styles.btnPrimaryText}>
+                      {Platform.OS === "ios" ? "Open Settings" : "Open App Settings"}
+                    </Text>
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          </Modal>
         </View>
       </View>
     </Modal>
@@ -286,4 +357,77 @@ const styles = StyleSheet.create({
   },
   avatarGlyph: { fontSize: 18 },
   voiceLabel: { color: theme.colors.text, fontWeight: "600" },
+
+  titleWithIcon: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  infoIcon: {
+    paddingLeft: 2,
+    paddingVertical: 2,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.4)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+  },
+  modalCard: {
+    width: "100%",
+    maxWidth: 420,
+    backgroundColor: "#fff",
+    borderRadius: 14,
+    padding: 16,
+  },
+  modalTitle: {
+    fontSize: 18,
+    fontWeight: "600",
+    marginBottom: 12,
+    color: "#111",
+  },
+  stepItem: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    marginBottom: 8,
+  },
+  stepIndex: {
+    width: 18,
+    textAlign: "right",
+    marginRight: 8,
+    color: "#666",
+  },
+  stepText: {
+    flex: 1,
+    color: "#222",
+  },
+  stepStrong: {
+    fontWeight: "600",
+  },
+  modalButtons: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    gap: 10,
+    marginTop: 14,
+  },
+  btn: {
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderRadius: 10,
+  },
+  btnGhost: {
+    backgroundColor: "transparent",
+  },
+  btnGhostText: {
+    color: "#444",
+    fontWeight: "500",
+  },
+  btnPrimary: {
+    backgroundColor: "#111",
+  },
+  btnPrimaryText: {
+    color: "#fff",
+    fontWeight: "600",
+  },
 });
