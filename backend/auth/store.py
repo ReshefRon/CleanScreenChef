@@ -6,13 +6,13 @@ import bcrypt
 
 HERE = Path(__file__).resolve()
 BACKEND_DIR = HERE.parents[1]
-STORAGE_DIR = (BACKEND_DIR / "storage").resolve()
-USERS_FILE = (STORAGE_DIR / "users.json").resolve()
+AUTH_DIR = (BACKEND_DIR / "auth").resolve()
+USERS_FILE = (AUTH_DIR / "users.json").resolve()
 
 _lock = threading.Lock()
 
 def _ensure_files():
-    STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    AUTH_DIR.mkdir(parents=True, exist_ok=True)
     if not USERS_FILE.exists():
         USERS_FILE.write_text("[]", encoding="utf-8")
 

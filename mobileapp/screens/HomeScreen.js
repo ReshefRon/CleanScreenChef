@@ -13,7 +13,7 @@ import {
 } from "react-native";
 import { LinearGradient } from "expo-linear-gradient";
 import theme from "../theme";
-import { timeGreeting } from "../utils/greeting";
+import { timeGreeting } from "../lib/greeting";
 import PrimaryButton from "../components/PrimaryButton";
 import SettingsModal from "../components/SettingsModal";
 import AboutModal from "../components/AboutModal";
