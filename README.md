@@ -58,6 +58,9 @@ CLEANScreENCHEF/
 ```
 
 ---
+## 🗺️ Architecture Flowchart
+![Flowchart](README/flowchart.jpg)
+
 
 ## 🚀 Installation & Run
 

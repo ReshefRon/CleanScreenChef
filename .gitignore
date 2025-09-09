@@ -1,17 +1,10 @@
 # =========================
-# React Native / Node
+# Node.js / React Native
 # =========================
 /mobileapp/node_modules/
 node_modules/
 bower_components/
 /mobileapp/android/
-
-# Logs
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
-lerna-debug.log*
-*.log
 
 # Metro / Expo
 .expo
@@ -27,7 +20,14 @@ lerna-debug.log*
 /android/app/build/
 /android/build/
 
-# Jest / testing
+# Logs
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+lerna-debug.log*
+*.log
+
+# Jest / Testing
 /coverage/
 /jest-cache/
 /jest-coverage/
@@ -40,26 +40,7 @@ lerna-debug.log*
 /*.tmp
 
 # =========================
-# IDEs / Editors
-# =========================
-.vscode/
-/.idea/
-/*.iml
-/.vs/
-
-# =========================
-# OS files
-# =========================
-.DS_Store
-Thumbs.db
-
-# =========================
-# Env files (root)
-/.env
-.env.*.local
-
-# =========================
-# Python (scoped to /backend)
+# Python (Backend)
 # =========================
 /backend/.venv/
 /backend/venv/
@@ -82,7 +63,7 @@ Thumbs.db
 /backend/coverage.xml
 /backend/htmlcov/
 
-# Packaging/build artifacts
+# Packaging / build artifacts
 /backend/*.egg-info/
 /backend/.eggs/
 /backend/pip-wheel-metadata/
@@ -91,8 +72,6 @@ Thumbs.db
 /backend/.python-version
 
 # Env files (backend)
-# (כי .env למעלה תופס רק בשורש הריפו)
-#/backend/.env
 /backend/.env
 /backend/.env.*.local
 
@@ -101,10 +80,35 @@ Thumbs.db
 /backend/static/
 
 # =========================
+# Auth & Analytics data (local only)
+# =========================
+backend/auth/users.json
+backend/analytics/counters.json
+backend/analytics/events.jsonl
+
+# =========================
+# IDEs / Editors
+# =========================
+.vscode/
+/.idea/
+/*.iml
+/.vs/
+
+# =========================
+# OS files
+# =========================
+.DS_Store
+Thumbs.db
+
+# =========================
+# Env files (root)
+# =========================
+/.env
+.env.*.local
+
+# =========================
 # Misc
 # =========================
 *.swp
 *.swo
 *.orig
-
-users.json
