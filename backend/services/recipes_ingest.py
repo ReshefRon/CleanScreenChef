@@ -169,7 +169,6 @@ def import_from_mealdb(
     new_row = {
         "id": new_id,
         "title": supplied_title,                 # keep title as the canonical key
-        "user_id": user_id if user_id is not None else None,
         "user_name": (username or "guest"),
         "createdAt": created_at,
         "labels": labels,                        # flat list
