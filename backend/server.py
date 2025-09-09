@@ -68,7 +68,6 @@ AUDIO_DIR  = STATIC_DIR / "recipes"                       # audio base dir: /sta
 
 # Make sure required directories exist (do not create missing files)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
-DATA_DIR.mkdir(parents=True, exist_ok=True)
 
 # ---------- App ----------
 app = FastAPI(title="CleanScreenChef API", version="1.0.0")
