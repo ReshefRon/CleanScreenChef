@@ -12,7 +12,7 @@ The app provides a clean, visual cooking experience: recipes are displayed step 
 - 🎤 **Voice Commands** – control step navigation hands-free.
 - 👨‍🍳 **User Recipes** – create and save personal recipes.
 - 📚 **Shared Recipe Database** – browse and use recipes created by others.
-- 🎨 **Ingredient Icons** – automatically fetched icons, reused across recipes.
+
 
 ---
 
